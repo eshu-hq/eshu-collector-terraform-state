@@ -142,9 +142,10 @@ func logHealth(stderr io.Writer, health collector.Health, resource collector.Res
 		keyMode = "ephemeral"
 	}
 	line, err := json.Marshal(map[string]any{
-		"health":             health,
-		"resource":           resource,
-		"redaction_key_mode": keyMode,
+		"health":                     health,
+		"resource":                   resource,
+		"redaction_key_mode":         keyMode,
+		"redaction_rule_set_version": collector.DefaultRedactionRuleSet().Version(),
 	})
 	if err != nil {
 		return

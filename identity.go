@@ -253,7 +253,7 @@ func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKe
 	if !scalar {
 		return trust
 	}
-	if isHardSensitiveStateAttribute(resourceType, attributeKey) {
+	if p.isAlwaysSensitiveStateAttribute(resourceType, attributeKey) {
 		return trust
 	}
 	if !isIdentityJoinKey(resourceType, attributeKey) {

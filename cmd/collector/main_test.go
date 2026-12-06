@@ -235,3 +235,37 @@ func TestMisconfiguredSchemaDirSurfacesErrorAndHealth(t *testing.T) {
 		t.Fatalf("last_error = %q, want schema failure context", lastError)
 	}
 }
+
+func TestLogHealthReportsRedactionKeyModeAndRuleSetVersion(t *testing.T) {
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "")
+	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "")
+	var stderr bytes.Buffer
+	logHealth(&stderr, collector.Health{}, collector.ResourceUse{})
+	var payload map[string]any
+	line := strings.TrimPrefix(strings.TrimSpace(stderr.String()), "collector health: ")
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		t.Fatalf("json.Unmarshal(health line) error = %v (line=%q)", err, stderr.String())
+	}
+	if payload["redaction_key_mode"] != "ephemeral" {
+		t.Fatalf("redaction_key_mode = %#v, want ephemeral", payload["redaction_key_mode"])
+	}
+	if payload["redaction_rule_set_version"] != "default-v1" {
+		t.Fatalf("redaction_rule_set_version = %#v, want default-v1", payload["redaction_rule_set_version"])
+	}
+
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "prod-secret")
+	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "ops-v3")
+	stderr.Reset()
+	logHealth(&stderr, collector.Health{}, collector.ResourceUse{})
+	line = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "collector health: ")
+	payload = nil
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		t.Fatalf("json.Unmarshal(health line 2) error = %v (line=%q)", err, stderr.String())
+	}
+	if payload["redaction_key_mode"] != "configured" {
+		t.Fatalf("redaction_key_mode = %#v, want configured", payload["redaction_key_mode"])
+	}
+	if payload["redaction_rule_set_version"] != "ops-v3" {
+		t.Fatalf("redaction_rule_set_version = %#v, want ops-v3", payload["redaction_rule_set_version"])
+	}
+}

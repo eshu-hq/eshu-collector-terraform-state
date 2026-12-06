@@ -45,6 +45,13 @@ type SchemaResourceTypeLister interface {
 	CoveredResourceTypes() []string
 }
 
+// SchemaSensitiveAttributeReporter reports whether a loaded provider schema
+// explicitly marks a resource or data-source attribute (or any nested field
+// inside it) as sensitive.
+type SchemaSensitiveAttributeReporter interface {
+	IsSensitiveAttribute(resourceType string, attributeKey string) bool
+}
+
 // driftAttributeDenyTypes excludes resource types from allowlisted attribute
 // emission even when the contracts allowlist covers them.
 var driftAttributeDenyTypes = map[string]bool{
@@ -52,7 +59,8 @@ var driftAttributeDenyTypes = map[string]bool{
 }
 
 type schemaResolver struct {
-	stateAttributes map[string]map[string]struct{}
+	stateAttributes     map[string]map[string]struct{}
+	sensitiveAttributes map[string]map[string]struct{}
 }
 
 // NewDriftAllowlistSchemaResolver returns a read-only ProviderSchemaResolver
@@ -92,7 +100,22 @@ func (r *schemaResolver) HasAttribute(resourceType string, attributeKey string) 
 	if r == nil {
 		return false
 	}
+	if r.IsSensitiveAttribute(resourceType, attributeKey) {
+		return false
+	}
 	attrs, ok := r.stateAttributes[strings.TrimSpace(resourceType)]
+	if !ok {
+		return false
+	}
+	_, ok = attrs[strings.TrimSpace(attributeKey)]
+	return ok
+}
+
+func (r *schemaResolver) IsSensitiveAttribute(resourceType string, attributeKey string) bool {
+	if r == nil {
+		return false
+	}
+	attrs, ok := r.sensitiveAttributes[strings.TrimSpace(resourceType)]
 	if !ok {
 		return false
 	}
@@ -142,6 +165,9 @@ func defaultSchemaResolver() (ProviderSchemaResolver, error) {
 			loaded.stateAttributes[resourceType] = set
 		}
 		for k := range keys {
+			if loaded.IsSensitiveAttribute(resourceType, k) {
+				continue
+			}
 			set[k] = struct{}{}
 		}
 	}
@@ -162,8 +188,21 @@ type schemaVersionEntry struct {
 }
 
 type schemaBlock struct {
-	Attributes map[string]json.RawMessage `json:"attributes"`
-	BlockTypes map[string]json.RawMessage `json:"block_types"`
+	Attributes map[string]schemaAttributeSpec `json:"attributes"`
+	BlockTypes map[string]schemaBlockTypeSpec `json:"block_types"`
+}
+
+type schemaAttributeSpec struct {
+	Sensitive  bool              `json:"sensitive"`
+	NestedType *schemaNestedType `json:"nested_type"`
+}
+
+type schemaNestedType struct {
+	Attributes map[string]schemaAttributeSpec `json:"attributes"`
+}
+
+type schemaBlockTypeSpec struct {
+	Block schemaBlock `json:"block"`
 }
 
 func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
@@ -173,7 +212,10 @@ func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
 	}
 	defer func() { _ = root.Close() }()
 
-	resolved := &schemaResolver{stateAttributes: map[string]map[string]struct{}{}}
+	resolved := &schemaResolver{
+		stateAttributes:     map[string]map[string]struct{}{},
+		sensitiveAttributes: map[string]map[string]struct{}{},
+	}
 	bundleFiles := 0
 	err = fs.WalkDir(root.FS(), ".", func(relPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -229,6 +271,21 @@ func loadSchemaBundleFile(dst *schemaResolver, root *os.Root, relPath string) er
 }
 
 func mergeSchemaEntries(dst *schemaResolver, entries map[string]schemaVersionEntry) {
+	markSensitive := func(resourceType, attrKey string) {
+		if dst.sensitiveAttributes == nil {
+			dst.sensitiveAttributes = map[string]map[string]struct{}{}
+		}
+		sens, ok := dst.sensitiveAttributes[resourceType]
+		if !ok {
+			sens = map[string]struct{}{}
+			dst.sensitiveAttributes[resourceType] = sens
+		}
+		sens[attrKey] = struct{}{}
+		if set, ok := dst.stateAttributes[resourceType]; ok {
+			delete(set, attrKey)
+		}
+	}
+
 	for resourceType, schema := range entries {
 		resourceType = strings.TrimSpace(resourceType)
 		if resourceType == "" || driftAttributeDenyTypes[resourceType] {
@@ -239,11 +296,54 @@ func mergeSchemaEntries(dst *schemaResolver, entries map[string]schemaVersionEnt
 			set = map[string]struct{}{}
 			dst.stateAttributes[resourceType] = set
 		}
-		for attr := range schema.Block.Attributes {
+		for attr, spec := range schema.Block.Attributes {
+			if attributeHasSensitive(spec) {
+				markSensitive(resourceType, attr)
+				continue
+			}
+			if dst.IsSensitiveAttribute(resourceType, attr) {
+				continue
+			}
 			set[attr] = struct{}{}
 		}
-		for block := range schema.Block.BlockTypes {
+		for block, spec := range schema.Block.BlockTypes {
+			if blockHasSensitive(spec.Block) {
+				markSensitive(resourceType, block)
+				continue
+			}
+			if dst.IsSensitiveAttribute(resourceType, block) {
+				continue
+			}
 			set[block] = struct{}{}
 		}
 	}
+}
+
+func attributeHasSensitive(spec schemaAttributeSpec) bool {
+	if spec.Sensitive {
+		return true
+	}
+	if spec.NestedType == nil {
+		return false
+	}
+	for _, child := range spec.NestedType.Attributes {
+		if attributeHasSensitive(child) {
+			return true
+		}
+	}
+	return false
+}
+
+func blockHasSensitive(block schemaBlock) bool {
+	for _, attr := range block.Attributes {
+		if attributeHasSensitive(attr) {
+			return true
+		}
+	}
+	for _, child := range block.BlockTypes {
+		if blockHasSensitive(child.Block) {
+			return true
+		}
+	}
+	return false
 }

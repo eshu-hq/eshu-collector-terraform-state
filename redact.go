@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strconv"
@@ -70,18 +71,25 @@ func (k RedactionKey) IsZero() bool {
 }
 
 var (
-	ephemeralKeyOnce     sync.Once
-	ephemeralKeyMaterial []byte
+	ephemeralKeyMu         sync.Mutex
+	ephemeralKeyMaterial   []byte
+	ephemeralKeyRandReader io.Reader = rand.Reader
 )
 
+func generateEphemeralRedactionKey(r io.Reader) []byte {
+	buf := make([]byte, 32)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		panic(fmt.Sprintf("generate ephemeral terraform state redaction key: %v", err))
+	}
+	return buf
+}
+
 func ephemeralRedactionKeyMaterial() []byte {
-	ephemeralKeyOnce.Do(func() {
-		buf := make([]byte, 32)
-		if _, err := rand.Read(buf); err != nil {
-			panic(fmt.Sprintf("generate ephemeral terraform state redaction key: %v", err))
-		}
-		ephemeralKeyMaterial = buf
-	})
+	ephemeralKeyMu.Lock()
+	defer ephemeralKeyMu.Unlock()
+	if len(ephemeralKeyMaterial) == 0 {
+		ephemeralKeyMaterial = generateEphemeralRedactionKey(ephemeralKeyRandReader)
+	}
 	copied := make([]byte, len(ephemeralKeyMaterial))
 	copy(copied, ephemeralKeyMaterial)
 	return copied

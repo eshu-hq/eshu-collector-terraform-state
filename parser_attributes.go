@@ -107,7 +107,7 @@ func (p *stateParser) readAttributeBody(resourceType string, key string) (any, b
 }
 
 func (p *stateParser) compositeCaptureDecision(resourceType string, key string) RedactionDecision {
-	if isHardSensitiveStateAttribute(resourceType, key) || sdk.IsSensitiveKeyName(key) {
+	if p.isAlwaysSensitiveStateAttribute(resourceType, key) || sdk.IsSensitiveKeyName(key) {
 		return RedactionDecision{
 			Action:         ActionDrop,
 			Reason:         ReasonKnownSensitiveKey,
@@ -179,7 +179,7 @@ func (p *stateParser) classifyAttribute(
 	switch {
 	case attribute.Preclassified:
 		decision = attribute.PreclassifiedDecision
-	case isHardSensitiveStateAttribute(resourceType, attribute.Key):
+	case p.isAlwaysSensitiveStateAttribute(resourceType, attribute.Key):
 		decision = RedactionDecision{
 			Action:         ActionDrop,
 			Reason:         ReasonKnownSensitiveKey,
@@ -301,11 +301,21 @@ func (p *stateParser) applyLeafClassification(
 	}
 }
 
+func (p *stateParser) isAlwaysSensitiveStateAttribute(resourceType string, attributeKey string) bool {
+	if isHardSensitiveStateAttribute(resourceType, attributeKey) {
+		return true
+	}
+	if reporter, ok := p.options.SchemaResolver.(SchemaSensitiveAttributeReporter); ok {
+		return reporter.IsSensitiveAttribute(resourceType, attributeKey)
+	}
+	return false
+}
+
 func (p *stateParser) schemaTrust(resourceType string, attributeKey string) SchemaTrust {
 	if p.options.SchemaResolver == nil || resourceType == "" || attributeKey == "" {
 		return SchemaUnknown
 	}
-	if isHardSensitiveStateAttribute(resourceType, attributeKey) {
+	if p.isAlwaysSensitiveStateAttribute(resourceType, attributeKey) {
 		return SchemaUnknown
 	}
 	if p.options.SchemaResolver.HasAttribute(resourceType, attributeKey) {

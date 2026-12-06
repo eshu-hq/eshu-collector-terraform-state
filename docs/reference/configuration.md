@@ -26,7 +26,7 @@ allow-list before it's read.
 | `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Unset uses built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
 | `ESHU_TFSTATE_REDACTION_KEY` (env) | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
 | `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
-| `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (env) | No | `v1` | Operator version label recorded for the active redaction rule set |
+| `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (env) | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
 
 Local flags mirror the file form: `--input`, `--source-uri`,
 `--previous-digest`, `--max-records`, `--max-payload-bytes`, and
@@ -49,18 +49,21 @@ directory containing one or more `.json` or `.json.gz` Terraform
 provider schema files (`terraform providers schema -json`), which are
 merged on top of the built-in drift allowlist. When explicitly set, a
 missing, unreadable, empty, or corrupt schema directory fails closed
-instead of silently falling back to the built-in allowlist. Hard-sensitive
-attributes (such as `aws_ecs_task_definition.container_definitions`,
-`aws_lambda_function.environment`, and `aws_ssm_parameter.value`) remain
-redacted even when present in an operator-supplied schema bundle.
+instead of silently falling back to the built-in allowlist. Hard-sensitive attributes (such as `aws_ecs_task_definition.container_definitions`,
+`aws_batch_job_definition.container_properties`, `aws_lambda_function.environment`,
+and `aws_ssm_parameter.value`) and any attribute or block marked `"sensitive": true`
+in a loaded provider schema bundle remain redacted even when present in an
+operator-supplied schema bundle.
 
 Set `ESHU_TFSTATE_REDACTION_KEY` from a Secret in production so redaction
 HMAC markers stay stable across collector restarts while preventing offline
 dictionary guessing. When unset, the collector generates a 32-byte ephemeral
 CSPRNG key per process (never a hard-coded constant) and reports
-`"redaction_key_mode":"ephemeral"` on its stderr health line. Optional
+`"redaction_key_mode":"ephemeral"` on its stderr health line alongside
+`"redaction_rule_set_version"`. Optional
 `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (comma-separated attribute names)
-and `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` customize the redaction policy.
+and `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (default `default-v1`) customize
+the redaction policy.
 
 ## Credentials and least privilege
 
