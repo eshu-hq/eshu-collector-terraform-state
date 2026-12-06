@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -211,5 +212,60 @@ func TestStdioPathCollectsRequest(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), `"claim_timeout_seconds":60`) {
 		t.Fatalf("health snapshot missing the request timeout: %q", stderr.String())
+	}
+}
+
+// TestMisconfiguredSchemaDirSurfacesErrorAndHealth proves an unreadable or
+// missing ESHU_TERRAFORM_SCHEMA_DIR surfaces in both run's returned error and
+// the stderr operator health snapshot instead of silently falling back.
+func TestMisconfiguredSchemaDirSurfacesErrorAndHealth(t *testing.T) {
+	t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", filepath.Join(t.TempDir(), "missing-schema-dir"))
+
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"--input", "../../testdata/complete.json"}, strings.NewReader(""), &stdout, &stderr)
+	if err == nil {
+		t.Fatal("run() error = nil with invalid ESHU_TERRAFORM_SCHEMA_DIR, want error")
+	}
+	health := stderrHealth(t, stderr.String())
+	if health["consecutive_failures"] != 1.0 {
+		t.Fatalf("consecutive_failures = %v, want 1", health["consecutive_failures"])
+	}
+	lastError, _ := health["last_error"].(string)
+	if !strings.Contains(lastError, "schema") {
+		t.Fatalf("last_error = %q, want schema failure context", lastError)
+	}
+}
+
+func TestLogHealthReportsRedactionKeyModeAndRuleSetVersion(t *testing.T) {
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "")
+	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "")
+	var stderr bytes.Buffer
+	logHealth(&stderr, collector.Health{}, collector.ResourceUse{})
+	var payload map[string]any
+	line := strings.TrimPrefix(strings.TrimSpace(stderr.String()), "collector health: ")
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		t.Fatalf("json.Unmarshal(health line) error = %v (line=%q)", err, stderr.String())
+	}
+	if payload["redaction_key_mode"] != "ephemeral" {
+		t.Fatalf("redaction_key_mode = %#v, want ephemeral", payload["redaction_key_mode"])
+	}
+	if payload["redaction_rule_set_version"] != "default-v1" {
+		t.Fatalf("redaction_rule_set_version = %#v, want default-v1", payload["redaction_rule_set_version"])
+	}
+
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "prod-secret")
+	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "ops-v3")
+	stderr.Reset()
+	logHealth(&stderr, collector.Health{}, collector.ResourceUse{})
+	line = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "collector health: ")
+	payload = nil
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		t.Fatalf("json.Unmarshal(health line 2) error = %v (line=%q)", err, stderr.String())
+	}
+	if payload["redaction_key_mode"] != "configured" {
+		t.Fatalf("redaction_key_mode = %#v, want configured", payload["redaction_key_mode"])
+	}
+	if payload["redaction_rule_set_version"] != "ops-v3" {
+		t.Fatalf("redaction_rule_set_version = %#v, want ops-v3", payload["redaction_rule_set_version"])
 	}
 }

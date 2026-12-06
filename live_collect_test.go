@@ -5,16 +5,19 @@ package collector
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/conformance"
 )
 
-// fakeLiveReader is an in-memory SourceReader for claim tests.
+// fakeLiveReader is an in-memory SourceReader for single-state claim tests.
 type fakeLiveReader struct {
 	objects   map[string][]byte
+	etags     map[string]string
 	missing   map[string]bool
 	tooLarge  map[string]bool
 	transient map[string]bool
@@ -36,7 +39,7 @@ func (reader *fakeLiveReader) GetObject(_ context.Context, bucket, key, _ string
 	if !ok {
 		return StateObject{}, ErrStateMissing
 	}
-	return StateObject{Body: body}, nil
+	return StateObject{Body: body, ETag: reader.etags[identity]}, nil
 }
 
 func (reader *fakeLiveReader) ListKeys(_ context.Context, bucket, _region, prefix string) ([]string, error) {
@@ -63,14 +66,83 @@ func liveTestClaim() sdk.Claim {
 	}
 }
 
-// TestCollectLiveMergesTwoStates proves two exact seeds collect and merge:
-// complete state, credential-free s3:// source URIs, and the claim echoed
-// back. The byte-identical states share one address, which collapses to a
-// single resource fact; each state keeps its own snapshot.
-func TestCollectLiveMergesTwoStates(t *testing.T) {
+func assertHostAccepts(t *testing.T, result sdk.Result) {
+	t.Helper()
+	if _, err := sdk.NewValidator(Contract()).ValidateResult(result); err != nil {
+		t.Fatalf("host validation rejected result: %v", err)
+	}
+	if result.State == sdk.ResultComplete || result.State == sdk.ResultPartial {
+		if err := conformance.ValidatePayloadSchemas(corePayloadSchemas(t), result); err != nil {
+			t.Fatalf("payload schema validation rejected result: %v", err)
+		}
+	}
+}
+
+// TestCollectLiveSingleStateBySnapshotScope proves a multi-object bucket filter
+// deterministically selects and collects ONLY the state matching the claimed
+// state_snapshot scope ID without multi-state fan-in merging.
+func TestCollectLiveSingleStateBySnapshotScope(t *testing.T) {
 	t.Parallel()
 
-	state := `{"serial": 3, "lineage": "lin-merge", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
+	one := `{"serial": 7, "lineage": "lin-one", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{"attributes": {"acl": "private"}}]}]}`
+	two := `{"serial": 9, "lineage": "lin-two", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "two", "instances": [{"attributes": {"acl": "private"}}]}]}`
+	live := LiveConfig{
+		Seeds: []DiscoverySeed{
+			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "one/terraform.tfstate", Region: "us-east-1"},
+			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "two/terraform.tfstate", Region: "us-east-1"},
+		},
+		TargetScopes: []TargetScope{{TargetScopeID: "s"}},
+	}
+	reader := &fakeLiveReader{
+		objects: map[string][]byte{
+			"b/one/terraform.tfstate": []byte(one),
+			"b/two/terraform.tfstate": []byte(two),
+		},
+		etags: map[string]string{
+			"b/two/terraform.tfstate": `"etag-two"`,
+		},
+	}
+
+	targetLocator := "s3://b/two/terraform.tfstate"
+	targetHash := ScopeLocatorHash(BackendS3, targetLocator)
+	claim := liveTestClaim()
+	claim.Scope = sdk.Scope{ID: "state_snapshot:s3:" + targetHash, Kind: "state_snapshot"}
+
+	result, err := CollectLive(context.Background(), claim, live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatalf("CollectLive error = %v", err)
+	}
+	if result.State != sdk.ResultComplete {
+		t.Fatalf("State = %q, want complete", result.State)
+	}
+	if want := "lineage=lin-two serial=9"; result.Generation.FreshnessHint != want {
+		t.Fatalf("FreshnessHint = %q, want %q", result.Generation.FreshnessHint, want)
+	}
+	if len(result.Facts) != 2 {
+		t.Fatalf("facts = %d, want 1 snapshot + 1 resource", len(result.Facts))
+	}
+	for _, fact := range result.Facts {
+		if raw, _ := json.Marshal(fact); strings.Contains(string(raw), "b/two/terraform.tfstate") {
+			t.Fatalf("fact leaks S3 bucket/key: %s", raw)
+		}
+		if fact.Kind == FactKindStateSnapshot {
+			if fact.Payload["backend_kind"] != "s3" || fact.Payload["locator_hash"] != targetHash {
+				t.Fatalf("snapshot identity = (%v, %v), want (s3, %s)", fact.Payload["backend_kind"], fact.Payload["locator_hash"], targetHash)
+			}
+			if fact.Payload["etag"] != `"etag-two"` {
+				t.Fatalf("snapshot etag = %v, want %q", fact.Payload["etag"], `"etag-two"`)
+			}
+		}
+	}
+	assertHostAccepts(t, result)
+}
+
+// TestCollectLiveRejectsUnscopedMultiCandidate proves single-state live claims
+// fail closed instead of merging multiple candidates when no snapshot scope narrows them.
+func TestCollectLiveRejectsUnscopedMultiCandidate(t *testing.T) {
+	t.Parallel()
+
+	state := `{"serial": 3, "lineage": "lin-one", "resources": []}`
 	live := LiveConfig{
 		Seeds: []DiscoverySeed{
 			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "one/terraform.tfstate", Region: "us-east-1"},
@@ -82,201 +154,13 @@ func TestCollectLiveMergesTwoStates(t *testing.T) {
 		"b/one/terraform.tfstate": []byte(state),
 		"b/two/terraform.tfstate": []byte(state),
 	}}
-	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
-	if err != nil {
-		t.Fatalf("CollectLive error = %v", err)
-	}
-	if result.State != sdk.ResultComplete {
-		t.Fatalf("State = %q, want complete", result.State)
-	}
-	if result.Claim.GenerationID != "generation-9" {
-		t.Fatalf("Claim = %+v, want the claim echoed", result.Claim)
-	}
-	resources, snapshots := 0, 0
-	for _, fact := range result.Facts {
-		if !strings.HasPrefix(fact.SourceRef.URI, "s3://b/") {
-			t.Fatalf("SourceRef.URI = %q, want credential-free s3:// URI", fact.SourceRef.URI)
-		}
-		switch fact.Kind {
-		case FactKindStateResource:
-			resources++
-		case FactKindStateSnapshot:
-			snapshots++
-		}
-	}
-	// The two states are byte-identical, so their shared address collapses
-	// to one resource fact (the host rejects any repeated stable key);
-	// each state keeps its own snapshot because snapshot digests bind the
-	// source locator.
-	if resources != 1 || snapshots != 2 {
-		t.Fatalf("resources = %d, snapshots = %d; want one collapsed resource and one snapshot per state", resources, snapshots)
-	}
-	if want := "lineage=lin-merge serial=3"; result.Generation.FreshnessHint != want {
-		t.Fatalf("FreshnessHint = %q, want %q", result.Generation.FreshnessHint, want)
+	if _, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()}); err == nil {
+		t.Fatal("CollectLive(unscoped multi-candidate) error = nil, want rejection")
 	}
 }
 
-// TestCollectLiveCollapsesIdenticalAddressAcrossStates proves the ops-qa
-// failure mode stays host-valid: two states sharing one bare address with
-// byte-identical payloads emit that fact once, not twice. The host rejects
-// any repeated stable key as invalid_result (eshu-hq/eshu#8868), so the
-// merged result must carry each (kind, stable key) exactly once.
-func TestCollectLiveCollapsesIdenticalAddressAcrossStates(t *testing.T) {
-	t.Parallel()
-
-	shared := `{"mode": "data", "type": "aws_vpc", "name": "default", "instances": [{}]}`
-	one := `{"serial": 7, "lineage": "lin-one", "resources": [` + shared + `, {"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
-	two := `{"serial": 9, "lineage": "lin-two", "resources": [` + shared + `, {"mode": "managed", "type": "aws_s3_bucket", "name": "two", "instances": [{}]}]}`
-	live := LiveConfig{
-		Seeds: []DiscoverySeed{
-			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "one/terraform.tfstate", Region: "us-east-1"},
-			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "two/terraform.tfstate", Region: "us-east-1"},
-		},
-		TargetScopes: []TargetScope{{TargetScopeID: "s"}},
-	}
-	reader := &fakeLiveReader{objects: map[string][]byte{
-		"b/one/terraform.tfstate": []byte(one),
-		"b/two/terraform.tfstate": []byte(two),
-	}}
-	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
-	if err != nil {
-		t.Fatalf("CollectLive error = %v", err)
-	}
-	if result.State != sdk.ResultComplete {
-		t.Fatalf("State = %q, want complete for identical cross-state facts", result.State)
-	}
-	seen := map[string]int{}
-	for _, fact := range result.Facts {
-		if fact.Kind == FactKindStateResource {
-			seen[fact.StableKey]++
-		}
-	}
-	for key, count := range seen {
-		if count != 1 {
-			t.Fatalf("StableKey %q emitted %d times, want exactly once", key, count)
-		}
-	}
-	if len(seen) != 3 {
-		t.Fatalf("distinct resource keys = %d, want shared plus two unique", len(seen))
-	}
-	if want := "lineage=lin-one serial=7 lineage=lin-two serial=9"; result.Generation.FreshnessHint != want {
-		t.Fatalf("FreshnessHint = %q, want %q", result.Generation.FreshnessHint, want)
-	}
-	if len(result.Statuses) != 1 || result.Statuses[0].Class != sdk.StatusComplete {
-		t.Fatalf("Statuses = %+v, want one complete status after identical collapse", result.Statuses)
-	}
-	if result.Statuses[0].FactCount != len(result.Facts) {
-		t.Fatalf("status FactCount = %d, want %d after collapse", result.Statuses[0].FactCount, len(result.Facts))
-	}
-	assertHostAccepts(t, result)
-}
-
-// TestCollectLiveConflictAcrossStatesWarnsInsteadOfFailing proves a genuine
-// conflict (same address, different payload across states) degrades to
-// partial with a warning naming the dropped source instead of failing the
-// whole claim terminal and darkening every state.
-func TestCollectLiveConflictAcrossStatesWarnsInsteadOfFailing(t *testing.T) {
-	t.Parallel()
-
-	one := `{"serial": 7, "lineage": "lin-one", "resources": [{"mode": "managed", "type": "aws_vpc", "name": "default", "instances": [{}]}]}`
-	two := `{"serial": 9, "lineage": "lin-two", "resources": [{"mode": "data", "type": "aws_vpc", "name": "default", "instances": [{}]}]}`
-	live := LiveConfig{
-		Seeds: []DiscoverySeed{
-			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "one/terraform.tfstate", Region: "us-east-1"},
-			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "two/terraform.tfstate", Region: "us-east-1"},
-		},
-		TargetScopes: []TargetScope{{TargetScopeID: "s"}},
-	}
-	reader := &fakeLiveReader{objects: map[string][]byte{
-		"b/one/terraform.tfstate": []byte(one),
-		"b/two/terraform.tfstate": []byte(two),
-	}}
-	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
-	if err != nil {
-		t.Fatalf("CollectLive error = %v", err)
-	}
-	if result.State != sdk.ResultPartial {
-		t.Fatalf("State = %q, want partial for a conflicting cross-state address", result.State)
-	}
-	resources, warnings := 0, 0
-	for _, fact := range result.Facts {
-		switch fact.Kind {
-		case FactKindStateResource:
-			resources++
-			if fact.StableKey != "record:aws_vpc.default" {
-				t.Fatalf("resource StableKey = %q, want the surviving shared address", fact.StableKey)
-			}
-		case FactKindStateWarning:
-			warnings++
-		}
-	}
-	if resources != 1 {
-		t.Fatalf("resources = %d, want exactly the surviving shared address", resources)
-	}
-	if warnings == 0 {
-		t.Fatalf("warnings = 0, want a warning naming the dropped source")
-	}
-	if want := "lineage=lin-one serial=7 lineage=lin-two serial=9"; result.Generation.FreshnessHint != want {
-		t.Fatalf("FreshnessHint = %q, want %q", result.Generation.FreshnessHint, want)
-	}
-	if len(result.Statuses) != 1 || result.Statuses[0].Class != sdk.StatusWarning || !result.Statuses[0].Partial {
-		t.Fatalf("Statuses = %+v, want one partial warning status after conflict", result.Statuses)
-	}
-	if result.Statuses[0].FactCount != len(result.Facts) || result.Statuses[0].WarningCount != warnings {
-		t.Fatalf("status counts = %+v, want true fact and warning counts", result.Statuses[0])
-	}
-	assertHostAccepts(t, result)
-}
-
-// assertHostAccepts runs the merged result through the host's own SDK
-// validation: the contract gate the extension host enforces before commit
-// (terminal/retryable must be factless with a failure status, partial
-// needs a partial/warning status, no conflicting duplicate stable keys).
-func assertHostAccepts(t *testing.T, result sdk.Result) {
-	t.Helper()
-	if _, err := sdk.NewValidator(Contract()).ValidateResult(result); err != nil {
-		t.Fatalf("host validation rejected merged result: %v", err)
-	}
-}
-
-// TestCollectLiveTransientPlusCompleteStaysRetryable proves a mixed merge
-// never demotes the retry signal: one transient source plus one healthy
-// state returns a factless retryable result with the bounded-retry status,
-// so the host releases the claim for retry instead of committing a partial
-// claim and losing the retry.
-func TestCollectLiveTransientPlusCompleteStaysRetryable(t *testing.T) {
-	t.Parallel()
-
-	good := `{"serial": 3, "lineage": "lin-good", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
-	live := LiveConfig{
-		Seeds: []DiscoverySeed{
-			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "bad/terraform.tfstate", Region: "us-east-1"},
-			{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "good/terraform.tfstate", Region: "us-east-1"},
-		},
-		TargetScopes: []TargetScope{{TargetScopeID: "s"}},
-	}
-	reader := &fakeLiveReader{
-		objects:   map[string][]byte{"b/good/terraform.tfstate": []byte(good)},
-		transient: map[string]bool{"b/bad/terraform.tfstate": true},
-	}
-	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
-	if err != nil {
-		t.Fatalf("CollectLive error = %v", err)
-	}
-	if result.State != sdk.ResultRetryable {
-		t.Fatalf("State = %q, want retryable so the host retries the claim", result.State)
-	}
-	if len(result.Facts) != 0 {
-		t.Fatalf("facts = %d, want factless so the host accepts the retryable", len(result.Facts))
-	}
-	if len(result.Statuses) != 1 || result.Statuses[0].Class != sdk.StatusFailure || result.Statuses[0].RetryAfterSeconds == 0 {
-		t.Fatalf("Statuses = %+v, want one bounded-retry failure status", result.Statuses)
-	}
-	assertHostAccepts(t, result)
-}
-
-// TestCollectLiveMissingBecomesPartial proves a vanished object degrades
-// the claim to partial with a warning instead of failing it.
+// TestCollectLiveMissingBecomesPartial proves a vanished object degrades the
+// single-state claim to partial with a schema-valid state_missing warning.
 func TestCollectLiveMissingBecomesPartial(t *testing.T) {
 	t.Parallel()
 
@@ -295,17 +179,18 @@ func TestCollectLiveMissingBecomesPartial(t *testing.T) {
 	}
 	warnings := 0
 	for _, fact := range result.Facts {
-		if fact.Kind == FactKindStateWarning {
+		if fact.Kind == FactKindStateWarning && fact.Payload["warning_kind"] == "state_missing" {
 			warnings++
 		}
 	}
 	if warnings != 1 {
-		t.Fatalf("warning facts = %d, want one state-missing warning", warnings)
+		t.Fatalf("state_missing warnings = %d, want 1", warnings)
 	}
+	assertHostAccepts(t, result)
 }
 
-// TestCollectLiveTransientBecomesRetryable proves a throttled source
-// releases the claim for a bounded retry instead of failing it.
+// TestCollectLiveTransientBecomesRetryable proves a throttled source releases
+// the claim for a bounded retry instead of failing it.
 func TestCollectLiveTransientBecomesRetryable(t *testing.T) {
 	t.Parallel()
 
@@ -323,10 +208,11 @@ func TestCollectLiveTransientBecomesRetryable(t *testing.T) {
 	if result.State != sdk.ResultRetryable {
 		t.Fatalf("State = %q, want retryable for a transient source", result.State)
 	}
+	assertHostAccepts(t, result)
 }
 
-// TestCollectLiveBucketListingCollectsKeys proves the ops-qa shape
-// end to end: a bucket filter lists keys and each key collects.
+// TestCollectLiveBucketListingCollectsKeys proves the ops-qa shape end to end:
+// a bucket filter resolves a single key, validates schema, and detects unchanged serials.
 func TestCollectLiveBucketListingCollectsKeys(t *testing.T) {
 	t.Parallel()
 
@@ -334,7 +220,7 @@ func TestCollectLiveBucketListingCollectsKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseLiveConfig error = %v", err)
 	}
-	state := `{"resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
+	state := `{"serial": 5, "lineage": "lin-opsqa", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
 	reader := &fakeLiveReader{
 		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
 		lists:   map[string][]string{"bg-ops-qa-terraform-state/": {"env/terraform.tfstate"}},
@@ -349,11 +235,22 @@ func TestCollectLiveBucketListingCollectsKeys(t *testing.T) {
 	if len(result.Facts) != 2 {
 		t.Fatalf("facts = %d, want one resource plus one snapshot", len(result.Facts))
 	}
+	assertHostAccepts(t, result)
+
+	unchanged, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{
+		ObservedAt:     time.Now().UTC(),
+		PreviousDigest: result.Generation.FreshnessHint,
+	})
+	if err != nil {
+		t.Fatalf("CollectLive(unchanged) error = %v", err)
+	}
+	if unchanged.State != sdk.ResultUnchanged {
+		t.Fatalf("unchanged State = %q, want unchanged", unchanged.State)
+	}
 }
 
-// TestCollectLiveEmptyListingIsAuthoritativeEmpty proves a bucket with no
-// keys emits an authoritative complete snapshot with zero records (retire
-// stale evidence), distinct from an unchanged freshness proof.
+// TestCollectLiveEmptyListingIsAuthoritativeEmpty proves a bucket with no keys
+// emits an authoritative complete snapshot with zero records.
 func TestCollectLiveEmptyListingIsAuthoritativeEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -374,6 +271,7 @@ func TestCollectLiveEmptyListingIsAuthoritativeEmpty(t *testing.T) {
 	if want := "states=0"; result.Generation.FreshnessHint != want {
 		t.Fatalf("FreshnessHint = %q, want %q for the authoritative empty listing", result.Generation.FreshnessHint, want)
 	}
+	assertHostAccepts(t, result)
 }
 
 // TestCollectLiveFailsClosedWithoutReaderOrDiscovery proves nil readers

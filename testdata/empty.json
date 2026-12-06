@@ -1,1 +1,8 @@
-{"generated_at":"2026-09-01T00:00:00Z","records":[],"source":"terraform_state"}
+{
+  "format_version": "1.0",
+  "terraform_version": "1.9.8",
+  "serial": 17,
+  "lineage": "lineage-empty-17",
+  "outputs": {},
+  "resources": []
+}

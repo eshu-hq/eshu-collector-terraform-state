@@ -1,1 +1,22 @@
-{"generated_at":"2026-09-01T00:00:00Z","records":[{"detail":"first record","id":"rec-1","name":"alpha"}],"source":"terraform_state"}
+{
+  "format_version": "1.0",
+  "terraform_version": "1.9.8",
+  "serial": 3,
+  "lineage": "lineage-partial-3",
+  "outputs": {},
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "partial",
+      "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+      "instances": [
+        {
+          "attributes": {
+            "acl": "private"
+          }
+        }
+      ]
+    }
+  ]
+}

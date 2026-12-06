@@ -32,8 +32,7 @@ var (
 	ErrStateTransient = errors.New("terraform state source is temporarily unavailable")
 )
 
-// maxLiveStateBytes caps one fetched state document. It matches the
-// placeholder LoadReport bound so live and file inputs share one ceiling.
+// maxLiveStateBytes caps one fetched state document to match maxStateBytes.
 const maxLiveStateBytes int64 = 32 << 20
 
 // StateObject is one fetched state document plus its S3 ETag.
