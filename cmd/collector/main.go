@@ -89,13 +89,19 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 		logHealth(stderr, health, resource)
 		return err
 	}
-	// Only Complete/Partial with a snapshot digest move LastSuccessAt.
-	// Terminal outcomes observe as failures (propagating the failure
-	// class), and Unchanged outcomes leave the last good digest alone.
+	// Only Complete/Partial outcomes record LastSuccessAt and update the
+	// tracked revision digest; Terminal observes as failure and Unchanged
+	// leaves the previous good state untouched.
 	digest := ""
-	for _, fact := range result.Facts {
-		if fact.Kind == collector.FactKindStateSnapshot {
-			digest = fact.StableKey
+	if result.State == sdk.ResultComplete || result.State == sdk.ResultPartial {
+		if hint := strings.TrimSpace(result.Generation.FreshnessHint); hint != "" {
+			digest = hint
+		} else {
+			for _, fact := range result.Facts {
+				if fact.Kind == collector.FactKindStateSnapshot {
+					digest = fact.StableKey
+				}
+			}
 		}
 	}
 	if result.State == sdk.ResultTerminal {
@@ -144,14 +150,12 @@ func collectLocalFlags(inputPath, sourceURI, previousDigest string, limits colle
 		return sdk.Result{}, err
 	}
 	defer func() { _ = file.Close() }()
-	report, err := collector.LoadReport(file)
-	if err != nil {
-		return sdk.Result{}, err
-	}
-	return collector.Collect(demoClaim(), report, collector.CollectOptions{
+	return collector.Collect(demoClaim(), file, collector.CollectOptions{
 		ObservedAt:     time.Now().UTC(),
 		SourceURI:      sourceURI,
 		PreviousDigest: previousDigest,
+		BackendKind:    collector.BackendLocal,
+		Locator:        inputPath,
 		Limits:         limits,
 	})
 }
@@ -312,14 +316,12 @@ func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
 		return sdk.Result{}, err
 	}
 	defer func() { _ = file.Close() }()
-	report, err := collector.LoadReport(file)
-	if err != nil {
-		return sdk.Result{}, err
-	}
-	return collector.Collect(plan.claim, report, collector.CollectOptions{
+	return collector.Collect(plan.claim, file, collector.CollectOptions{
 		ObservedAt:     time.Now().UTC(),
 		SourceURI:      plan.sourceURI,
 		PreviousDigest: plan.previousDigest,
+		BackendKind:    collector.BackendLocal,
+		Locator:        plan.inputPath,
 		Limits:         plan.limits,
 	})
 }

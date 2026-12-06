@@ -5,6 +5,8 @@ package collector
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,10 +14,8 @@ import (
 )
 
 // TestCollectLiveSnapshotPayloadCarriesSerialAndLineage proves the snapshot
-// fact payload preserves the state identity the host drift loader reads:
-// eshu's drift evidence query selects payload->>'lineage' and
-// payload->>'serial' from terraform_state_snapshot facts, so a snapshot
-// without them dead-letters every config_state_drift intent for its scope.
+// fact payload preserves lineage, serial, backend_kind, and version-agnostic
+// ScopeLocatorHash alignment.
 func TestCollectLiveSnapshotPayloadCarriesSerialAndLineage(t *testing.T) {
 	t.Parallel()
 
@@ -51,12 +51,17 @@ func TestCollectLiveSnapshotPayloadCarriesSerialAndLineage(t *testing.T) {
 	if got, ok := serial.(int64); !ok || got != 11 {
 		t.Fatalf("snapshot payload serial = %#v, want int64(11)", serial)
 	}
+	if got := snapshot.Payload["backend_kind"]; got != "s3" {
+		t.Fatalf("snapshot backend_kind = %#v, want %q", got, "s3")
+	}
+	wantLocatorHash := ScopeLocatorHash(BackendS3, "s3://bg-ops-qa-terraform-state/env/terraform.tfstate")
+	if got := snapshot.Payload["locator_hash"]; got != wantLocatorHash {
+		t.Fatalf("snapshot locator_hash = %#v, want %q", got, wantLocatorHash)
+	}
 }
 
 // TestCollectLiveResourcePayloadCarriesAddress proves each resource fact
-// carries the in-tree payload address key: the host drift loader scans
-// payload->>'address' into a NOT NULL column, so a fact without it
-// dead-letters its scope's config_state_drift intent.
+// carries the normalized Terraform address key.
 func TestCollectLiveResourcePayloadCarriesAddress(t *testing.T) {
 	t.Parallel()
 
@@ -88,11 +93,10 @@ func TestCollectLiveResourcePayloadCarriesAddress(t *testing.T) {
 	}
 }
 
-// TestCollectLiveEmitsAllowlistedAttributesOnly proves bucket E's shape:
-// the snapshot's aws_s3_bucket resource carries acl plus the SSE
-// sse_algorithm leaf re-nested as pure maps, and nothing else — a bucket
-// name, provider address, or any non-allowlisted key must not ride along.
-func TestCollectLiveEmitsAllowlistedAttributesOnly(t *testing.T) {
+// TestCollectLivePreservesSchemaCoveredDriftAttributes proves allowlisted scalar
+// and composite drift attributes flow through in the nested-singleton-array
+// shape while non-allowlisted scalars fail closed via redaction markers.
+func TestCollectLivePreservesSchemaCoveredDriftAttributes(t *testing.T) {
 	t.Parallel()
 
 	live, err := ParseLiveConfig(opsQALiveConfig())
@@ -108,6 +112,8 @@ func TestCollectLiveEmitsAllowlistedAttributesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectLive error = %v", err)
 	}
+	assertHostAccepts(t, result)
+
 	var resource *sdk.Fact
 	for i, fact := range result.Facts {
 		if fact.Kind == FactKindStateResource {
@@ -119,39 +125,34 @@ func TestCollectLiveEmitsAllowlistedAttributesOnly(t *testing.T) {
 	}
 	attrs, ok := resource.Payload["attributes"].(map[string]any)
 	if !ok {
-		t.Fatalf("resource payload attributes = %#v, want nested map", resource.Payload["attributes"])
+		t.Fatalf("resource payload attributes = %#v, want map", resource.Payload["attributes"])
 	}
 	if got := attrs["acl"]; got != "private" {
 		t.Fatalf("attributes[acl] = %#v, want %q", got, "private")
 	}
-	sse, ok := attrs["server_side_encryption_configuration"].(map[string]any)
-	if !ok {
-		t.Fatalf("attributes SSE = %#v, want nested map", attrs["server_side_encryption_configuration"])
+	if !IsRedactedValue(attrs["bucket"]) {
+		t.Fatalf("attributes[bucket] = %#v, want redaction marker", attrs["bucket"])
 	}
-	rule, ok := sse["rule"].(map[string]any)
-	if !ok {
-		t.Fatalf("SSE rule = %#v, want nested map", sse["rule"])
+	raw, _ := json.Marshal(attrs)
+	if strings.Contains(string(raw), "eshu-drift-e-logs") {
+		t.Fatalf("attributes leak non-allowlisted raw bucket value: %s", raw)
 	}
-	byDefault, ok := rule["apply_server_side_encryption_by_default"].(map[string]any)
-	if !ok {
-		t.Fatalf("SSE apply_server_side_encryption_by_default = %#v, want nested map", rule["apply_server_side_encryption_by_default"])
+	sseSlice, ok := attrs["server_side_encryption_configuration"].([]any)
+	if !ok || len(sseSlice) != 1 {
+		t.Fatalf("SSE = %#v, want nested slice length 1", attrs["server_side_encryption_configuration"])
 	}
-	if got := byDefault["sse_algorithm"]; got != "aws:kms" {
+	sseObj := sseSlice[0].(map[string]any)
+	ruleSlice := sseObj["rule"].([]any)
+	byDefaultSlice := ruleSlice[0].(map[string]any)["apply_server_side_encryption_by_default"].([]any)
+	if got := byDefaultSlice[0].(map[string]any)["sse_algorithm"]; got != "aws:kms" {
 		t.Fatalf("sse_algorithm = %#v, want %q", got, "aws:kms")
-	}
-	if len(attrs) != 2 {
-		t.Fatalf("attributes keys = %v, want exactly acl + server_side_encryption_configuration", attrs)
-	}
-	if _, ok := attrs["bucket"]; ok {
-		t.Fatalf("attributes carry non-allowlisted bucket = %v", attrs["bucket"])
 	}
 }
 
-// TestCollectLiveOmitsDeniedAndUnlistedAttributes proves the deny-wins and
-// fail-closed rules: aws_iam_policy carries no attributes despite being
-// allowlisted host-side, and unlisted types emit join keys only. A resource
-// whose allowlisted leaves are all absent emits no attributes key at all.
-func TestCollectLiveOmitsDeniedAndUnlistedAttributes(t *testing.T) {
+// TestCollectLiveDropsHardSensitiveAndFlagsUncoveredTypes proves aws_iam_policy.policy
+// is dropped with a warning, uncovered scalar attributes fail closed via redaction
+// markers + provider_schema_not_covered warning, and raw secrets never enter payloads.
+func TestCollectLiveDropsHardSensitiveAndFlagsUncoveredTypes(t *testing.T) {
 	t.Parallel()
 
 	live, err := ParseLiveConfig(opsQALiveConfig())
@@ -160,8 +161,7 @@ func TestCollectLiveOmitsDeniedAndUnlistedAttributes(t *testing.T) {
 	}
 	state := `{"serial": 12, "lineage": "lin-deny", "resources": [
 		{"mode": "managed", "type": "aws_iam_policy", "name": "p", "instances": [{"attributes": {"policy": "{\"secret\":true}"}}]},
-		{"mode": "managed", "type": "aws_made_up_thing", "name": "x", "instances": [{"attributes": {"anything": 1}}]},
-		{"mode": "managed", "type": "aws_s3_bucket", "name": "bare", "instances": [{"attributes": {"bucket": "no-allowlisted-leaf"}}]}
+		{"mode": "managed", "type": "aws_made_up_thing", "name": "x", "instances": [{"attributes": {"anything": "secret-val"}}]}
 	]}`
 	reader := &fakeLiveReader{
 		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
@@ -171,48 +171,68 @@ func TestCollectLiveOmitsDeniedAndUnlistedAttributes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectLive error = %v", err)
 	}
-	if len(result.Facts) != 4 {
-		t.Fatalf("facts = %d, want 3 resources plus one snapshot", len(result.Facts))
-	}
+	assertHostAccepts(t, result)
+
+	var droppedWarning, uncoveredWarning bool
 	for _, fact := range result.Facts {
-		if fact.Kind != FactKindStateResource {
-			continue
+		if raw, _ := json.Marshal(fact.Payload); strings.Contains(string(raw), "secret-val") {
+			t.Fatalf("payload leaks raw scalar value: %s", raw)
 		}
-		if _, ok := fact.Payload["attributes"]; ok {
-			t.Fatalf("resource %q carries attributes = %#v, want join keys only", fact.SourceRef.RecordID, fact.Payload["attributes"])
+		if fact.Kind == FactKindStateResource && fact.Payload["type"] == "aws_iam_policy" {
+			if _, ok := fact.Payload["attributes"]; ok {
+				t.Fatalf("aws_iam_policy carried attributes = %#v, want omitted", fact.Payload["attributes"])
+			}
 		}
+		if fact.Kind == FactKindStateWarning {
+			if fact.Payload["warning_kind"] == "attribute_dropped" {
+				droppedWarning = true
+			}
+			if fact.Payload["warning_kind"] == WarningKindProviderSchemaNotCovered {
+				uncoveredWarning = true
+			}
+		}
+	}
+	if !droppedWarning {
+		t.Fatal("missing attribute_dropped warning for aws_iam_policy.policy")
+	}
+	if !uncoveredWarning {
+		t.Fatal("missing provider_schema_not_covered warning for aws_made_up_thing")
 	}
 }
 
-// TestDigestChangesWhenAttributesChange proves the freshness digest covers
-// the emitted attributes: two reports identical except for an allowlisted
-// value must not collapse to ResultUnchanged, or drift would go stale.
-func TestDigestChangesWhenAttributesChange(t *testing.T) {
+// TestUnchangedDetectionMovesOnSerialBump proves serial bumps and lineage
+// rotations defeat PreviousDigest instead of returning ResultUnchanged.
+func TestUnchangedDetectionMovesOnSerialBump(t *testing.T) {
 	t.Parallel()
 
-	base := Report{
-		Source: "s3://b/k",
-		Records: []Record{{
-			ID:     "aws_s3_bucket.logs",
-			Name:   "aws_s3_bucket",
-			Detail: "managed",
-			Attributes: map[string]any{
-				"acl": "private",
-			},
-		}},
+	s1 := `{"serial": 11, "lineage": "lin-drift", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "logs", "instances": [{"attributes": {"acl": "private"}}]}]}`
+	s2 := `{"serial": 12, "lineage": "lin-drift", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "logs", "instances": [{"attributes": {"acl": "public-read"}}]}]}`
+
+	r1, err := Collect(liveTestClaim(), strings.NewReader(s1), CollectOptions{ObservedAt: time.Now().UTC(), SourceURI: "s3://b/k"})
+	if err != nil {
+		t.Fatalf("Collect(s1) error = %v", err)
 	}
-	changed := Report{
-		Source: "s3://b/k",
-		Records: []Record{{
-			ID:     "aws_s3_bucket.logs",
-			Name:   "aws_s3_bucket",
-			Detail: "managed",
-			Attributes: map[string]any{
-				"acl": "public-read",
-			},
-		}},
+	unchanged, err := Collect(liveTestClaim(), strings.NewReader(s1), CollectOptions{
+		ObservedAt:     time.Now().UTC(),
+		SourceURI:      "s3://b/k",
+		PreviousDigest: r1.Generation.FreshnessHint,
+	})
+	if err != nil {
+		t.Fatalf("Collect(s1 replay) error = %v", err)
 	}
-	if Digest(base) == Digest(changed) {
-		t.Fatal("Digest unchanged after attribute change: stale evidence would persist")
+	if unchanged.State != sdk.ResultUnchanged {
+		t.Fatalf("replay State = %q, want unchanged", unchanged.State)
+	}
+
+	r2, err := Collect(liveTestClaim(), strings.NewReader(s2), CollectOptions{
+		ObservedAt:     time.Now().UTC(),
+		SourceURI:      "s3://b/k",
+		PreviousDigest: r1.Generation.FreshnessHint,
+	})
+	if err != nil {
+		t.Fatalf("Collect(s2) error = %v", err)
+	}
+	if r2.State != sdk.ResultComplete || r2.Generation.FreshnessHint != "lineage=lin-drift serial=12" {
+		t.Fatalf("bumped serial result = (%q, %q), want complete at serial 12", r2.State, r2.Generation.FreshnessHint)
 	}
 }

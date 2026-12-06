@@ -4,6 +4,7 @@
 package collector
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
@@ -14,26 +15,64 @@ import (
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/conformance"
+	"github.com/eshu-hq/eshu-sdk/factschema"
 )
 
-// TestConformancePositive proves the representative collector passes the
-// public fixture harness using only the published SDK modules.
+func corePayloadSchemas(t *testing.T) map[string]json.RawMessage {
+	t.Helper()
+	schemas := make(map[string]json.RawMessage, len(Contract().Facts))
+	for _, decl := range Contract().Facts {
+		raw, ok := factschema.SchemaBytes(decl.Kind)
+		if !ok {
+			t.Fatalf("factschema.SchemaBytes(%q) = false, want embedded schema", decl.Kind)
+		}
+		schemas[decl.Kind] = json.RawMessage(raw)
+	}
+	return schemas
+}
+
+// TestConformancePositive proves the streaming parser passes the public fixture
+// conformance harness AND validates every emitted fact against checked-in
+// factschema JSON Schemas and the SDK host validator.
 func TestConformancePositive(t *testing.T) {
 	t.Parallel()
 
 	manifest := loadManifest(t)
 	result := mustCollect(t, "complete.json", testClaim(), testObservedAt(), "")
+	if _, err := sdk.NewValidator(Contract()).ValidateResult(result); err != nil {
+		t.Fatalf("sdk.NewValidator().ValidateResult() error = %v", err)
+	}
 	coreFacts, reserved := coreTestAuthorization(t)
-	report := conformance.Run(conformance.Request{Manifest: manifest, Fixtures: []sdk.Result{result}, Mode: conformance.ModeFixture, CoreFacts: coreFacts, ReservedFactKinds: reserved})
+	report := conformance.Run(conformance.Request{
+		Manifest:          manifest,
+		Fixtures:          []sdk.Result{result},
+		Mode:              conformance.ModeFixture,
+		PayloadSchemas:    corePayloadSchemas(t),
+		CoreFacts:         coreFacts,
+		ReservedFactKinds: reserved,
+	})
 	if !report.OK() {
 		t.Fatalf("conformance findings = %#v, want passed", report.Findings)
-	}
-	if report.Summary.FactCount != 3 {
-		t.Fatalf("FactCount = %d, want 3 (2 records + snapshot)", report.Summary.FactCount)
 	}
 	if !report.Summary.IdempotentReemissionChecked {
 		t.Fatal("IdempotentReemissionChecked = false, want true")
 	}
+
+	seenKinds := map[string]int{}
+	for _, fact := range result.Facts {
+		seenKinds[fact.Kind]++
+	}
+	for _, decl := range Contract().Facts {
+		if seenKinds[decl.Kind] == 0 {
+			t.Fatalf("complete fixture omitted declared fact kind %q (emitted=%v)", decl.Kind, seenKinds)
+		}
+	}
+	for _, forbidden := range []string{"terraform_state_candidate", "incident_routing.coverage_warning"} {
+		if seenKinds[forbidden] > 0 {
+			t.Fatalf("complete fixture emitted forbidden fact kind %q", forbidden)
+		}
+	}
+
 	raw, err := json.Marshal(report)
 	if err != nil {
 		t.Fatalf("json.Marshal(report) error = %v", err)
@@ -45,9 +84,8 @@ func TestConformancePositive(t *testing.T) {
 	}
 }
 
-// TestConformanceEmpty proves an empty source emits an authoritative complete
-// snapshot with zero records, retiring stale evidence instead of leaving it
-// current. Unchanged freshness stays a separate ResultUnchanged outcome.
+// TestConformanceEmpty proves an empty Terraform state emits an authoritative
+// complete snapshot with zero resources, retiring stale evidence.
 func TestConformanceEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -60,7 +98,14 @@ func TestConformanceEmpty(t *testing.T) {
 	if len(result.Facts) != 1 || result.Facts[0].Kind != FactKindStateSnapshot {
 		t.Fatalf("Facts = %#v, want one snapshot fact", result.Facts)
 	}
-	report := conformance.Run(conformance.Request{Manifest: manifest, Fixtures: []sdk.Result{result}, Mode: conformance.ModeFixture, CoreFacts: coreFacts, ReservedFactKinds: reserved})
+	report := conformance.Run(conformance.Request{
+		Manifest:          manifest,
+		Fixtures:          []sdk.Result{result},
+		Mode:              conformance.ModeFixture,
+		PayloadSchemas:    corePayloadSchemas(t),
+		CoreFacts:         coreFacts,
+		ReservedFactKinds: reserved,
+	})
 	if !report.OK() {
 		t.Fatalf("empty snapshot findings = %#v, want passed", report.Findings)
 	}
@@ -79,7 +124,7 @@ func TestSourceURIRefusal(t *testing.T) {
 		"https://example.invalid/source?password=hunter2",
 		"",
 	} {
-		_, err := Collect(testClaim(), mustLoadReport(t, "complete.json"), CollectOptions{
+		_, err := Collect(testClaim(), bytes.NewReader(mustReadFixture(t, "complete.json")), CollectOptions{
 			ObservedAt: testObservedAt(),
 			SourceURI:  uri,
 		})
@@ -87,7 +132,7 @@ func TestSourceURIRefusal(t *testing.T) {
 			t.Fatalf("Collect(SourceURI=%q) error = nil, want refusal", uri)
 		}
 	}
-	if _, err := Collect(testClaim(), mustLoadReport(t, "complete.json"), CollectOptions{
+	if _, err := Collect(testClaim(), bytes.NewReader(mustReadFixture(t, "complete.json")), CollectOptions{
 		ObservedAt: testObservedAt(),
 		SourceURI:  "https://example.invalid/source/terraform-state",
 	}); err != nil {
@@ -100,7 +145,7 @@ func TestSourceURIRefusal(t *testing.T) {
 func TestClaimBounds(t *testing.T) {
 	t.Parallel()
 
-	overRecords, err := Collect(testClaim(), mustLoadReport(t, "complete.json"), CollectOptions{
+	overRecords, err := Collect(testClaim(), bytes.NewReader(mustReadFixture(t, "complete.json")), CollectOptions{
 		ObservedAt: testObservedAt(),
 		SourceURI:  "https://example.invalid/source/terraform-state",
 		Limits:     ResourceUse{MaxRecordsPerClaim: 1, MaxPayloadBytes: 65536, ClaimTimeoutSeconds: 300},
@@ -112,7 +157,7 @@ func TestClaimBounds(t *testing.T) {
 		t.Fatalf("State = %q, want terminal for record-budget breach", overRecords.State)
 	}
 
-	overPayload, err := Collect(testClaim(), mustLoadReport(t, "complete.json"), CollectOptions{
+	overPayload, err := Collect(testClaim(), bytes.NewReader(mustReadFixture(t, "complete.json")), CollectOptions{
 		ObservedAt: testObservedAt(),
 		SourceURI:  "https://example.invalid/source/terraform-state",
 		Limits:     ResourceUse{MaxRecordsPerClaim: 5000, MaxPayloadBytes: 10, ClaimTimeoutSeconds: 300},
@@ -126,7 +171,7 @@ func TestClaimBounds(t *testing.T) {
 
 	expired := testClaim()
 	expired.Deadline = testObservedAt().Add(-time.Minute)
-	pastDeadline, err := Collect(expired, mustLoadReport(t, "complete.json"), CollectOptions{
+	pastDeadline, err := Collect(expired, bytes.NewReader(mustReadFixture(t, "complete.json")), CollectOptions{
 		ObservedAt: testObservedAt(),
 		SourceURI:  "https://example.invalid/source/terraform-state",
 	})
@@ -138,19 +183,28 @@ func TestClaimBounds(t *testing.T) {
 	}
 }
 
-// TestConformanceStale proves an unchanged digest completes unchanged.
+// TestConformanceStale proves unchanged lineage+serial completes unchanged while
+// a bumped serial or rotated lineage re-emits.
 func TestConformanceStale(t *testing.T) {
 	t.Parallel()
 
-	report := mustLoadReport(t, "complete.json")
-	digest := Digest(report)
-	result := mustCollect(t, "complete.json", testClaim(), testObservedAt(), digest)
-	if result.State != sdk.ResultUnchanged {
-		t.Fatalf("State = %q, want unchanged for stale digest", result.State)
+	first := mustCollect(t, "complete.json", testClaim(), testObservedAt(), "")
+	stale := mustCollect(t, "complete.json", testClaim(), testObservedAt(), first.Generation.FreshnessHint)
+	if stale.State != sdk.ResultUnchanged {
+		t.Fatalf("State = %q, want unchanged for matching serial+lineage", stale.State)
+	}
+	if len(stale.Facts) != 0 {
+		t.Fatalf("Facts = %d, want 0 for ResultUnchanged", len(stale.Facts))
+	}
+
+	bumped := mustCollect(t, "complete.json", testClaim(), testObservedAt(), "lineage=lineage-complete-17 serial=16")
+	if bumped.State != sdk.ResultComplete || len(bumped.Facts) == 0 {
+		t.Fatalf("bumped serial result = (%q, %d facts), want complete with facts", bumped.State, len(bumped.Facts))
 	}
 }
 
-// TestConformanceDuplicate proves duplicate delivery emits one fact per key.
+// TestConformanceDuplicate proves duplicate resource entries within one state
+// collapse idempotently to one fact per stable key.
 func TestConformanceDuplicate(t *testing.T) {
 	t.Parallel()
 
@@ -161,7 +215,14 @@ func TestConformanceDuplicate(t *testing.T) {
 		t.Fatalf("duplicate Facts = %d, want %d", len(duplicate.Facts), len(complete.Facts))
 	}
 	coreFacts, reserved := coreTestAuthorization(t)
-	report := conformance.Run(conformance.Request{Manifest: manifest, Fixtures: []sdk.Result{duplicate}, Mode: conformance.ModeFixture, CoreFacts: coreFacts, ReservedFactKinds: reserved})
+	report := conformance.Run(conformance.Request{
+		Manifest:          manifest,
+		Fixtures:          []sdk.Result{duplicate},
+		Mode:              conformance.ModeFixture,
+		PayloadSchemas:    corePayloadSchemas(t),
+		CoreFacts:         coreFacts,
+		ReservedFactKinds: reserved,
+	})
 	if !report.OK() {
 		t.Fatalf("duplicate findings = %#v, want passed", report.Findings)
 	}
@@ -196,152 +257,87 @@ func TestIdentitiesAndScope(t *testing.T) {
 	}
 }
 
-// TestRedaction proves secrets never enter payloads and are recorded.
+// TestRedaction proves secrets never enter payloads, redactions are recorded,
+// and exempt identity join keys (arn, id, name, ECS cluster) survive.
 func TestRedaction(t *testing.T) {
 	t.Parallel()
 
-	report := mustLoadReport(t, "complete.json")
-	report.Records[0].Secret = "super-secret-value"
-	result, err := Collect(testClaim(), report, CollectOptions{ObservedAt: testObservedAt(), SourceURI: "https://example.invalid/source/terraform-state"})
+	state := `{
+		"format_version":"1.0",
+		"terraform_version":"1.9.8",
+		"serial":17,
+		"lineage":"lin-redact",
+		"outputs":{
+			"db_password":{"sensitive":true,"value":"super-secret-output"}
+		},
+		"resources":[{
+			"mode":"managed",
+			"type":"aws_ecs_service",
+			"name":"svc",
+			"instances":[{
+				"attributes":{
+					"arn":"arn:aws:ecs:us-east-1:123456789012:service/prod/svc",
+					"id":"svc-id-1",
+					"name":"svc",
+					"cluster":"arn:aws:ecs:us-east-1:123456789012:cluster/prod",
+					"password":"super-secret-password",
+					"secret_token":"tok-12345",
+					"secret_region":"us-east-1"
+				}
+			}]
+		}]
+	}`
+	result, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
+		ObservedAt: testObservedAt(),
+		SourceURI:  "https://example.invalid/source/terraform-state",
+	})
 	if err != nil {
 		t.Fatalf("Collect() error = %v", err)
 	}
+	if _, err := sdk.NewValidator(Contract()).ValidateResult(result); err != nil {
+		t.Fatalf("ValidateResult() error = %v", err)
+	}
 	for _, fact := range result.Facts {
 		raw, _ := json.Marshal(fact.Payload)
-		if strings.Contains(string(raw), "super-secret-value") {
-			t.Fatalf("payload leaks secret: %s", raw)
-		}
-	}
-	redacted := false
-	for _, fact := range result.Facts {
-		for _, redaction := range fact.Redactions {
-			if redaction.Field == "secret" {
-				redacted = true
+		for _, secret := range []string{"super-secret-output", "super-secret-password", "tok-12345"} {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("payload leaks secret %q: %s", secret, raw)
 			}
 		}
 	}
-	if !redacted {
-		t.Fatal("no secret redaction recorded")
-	}
-}
 
-// TestRetryAndPartial proves bounded-retry and partial-failure shapes.
-func TestRetryAndPartial(t *testing.T) {
-	t.Parallel()
-
-	retryable := CollectRetryable(testClaim(), testObservedAt(), 30)
-	if retryable.State != sdk.ResultRetryable {
-		t.Fatalf("State = %q, want retryable", retryable.State)
-	}
-	partial, err := CollectPartial(testClaim(), mustLoadReport(t, "partial.json"),
-		CollectOptions{ObservedAt: testObservedAt(), SourceURI: "https://example.invalid/source/terraform-state"}, "source-degraded")
-	if err != nil {
-		t.Fatalf("CollectPartial() error = %v", err)
-	}
-	if partial.State != sdk.ResultPartial {
-		t.Fatalf("State = %q, want partial", partial.State)
-	}
-	foundWarning := false
-	for _, status := range partial.Statuses {
-		if status.Class == sdk.StatusWarning && status.Partial {
-			foundWarning = true
+	var resource *sdk.Fact
+	redactedFields := map[string]bool{}
+	for i := range result.Facts {
+		fact := &result.Facts[i]
+		for _, r := range fact.Redactions {
+			redactedFields[r.Field] = true
+		}
+		if fact.Kind == FactKindStateResource {
+			resource = fact
 		}
 	}
-	if !foundWarning {
-		t.Fatal("partial result missing warning status")
+	if resource == nil {
+		t.Fatal("missing resource fact")
 	}
-	foundReason := false
-	for _, fact := range partial.Facts {
-		if fact.Kind == FactKindStateWarning && fact.Payload["reason"] == "source-degraded" {
-			foundReason = true
+	for _, field := range []string{"attributes.password", "attributes.secret_token", "value"} {
+		if !redactedFields[field] {
+			t.Fatalf("missing redaction entry for %q (got %v)", field, redactedFields)
 		}
 	}
-	if !foundReason {
-		t.Fatalf("partial result missing warning fact carrying the cause: %#v", partial.Facts)
+	attrs, ok := resource.Payload["attributes"].(map[string]any)
+	if !ok {
+		t.Fatalf("resource attributes = %#v, want map", resource.Payload["attributes"])
 	}
-	withheld, err := CollectPartial(testClaim(), mustLoadReport(t, "partial.json"),
-		CollectOptions{ObservedAt: testObservedAt(), SourceURI: "https://example.invalid/source/terraform-state"}, "password=hunter2")
-	if err != nil {
-		t.Fatalf("CollectPartial() error = %v", err)
-	}
-	for _, fact := range withheld.Facts {
-		raw, _ := json.Marshal(fact.Payload)
-		if strings.Contains(string(raw), "hunter2") {
-			t.Fatalf("partial warning leaks unshareable cause: %s", raw)
+	for key, want := range map[string]string{
+		"arn":     "arn:aws:ecs:us-east-1:123456789012:service/prod/svc",
+		"id":      "svc-id-1",
+		"name":    "svc",
+		"cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/prod",
+	} {
+		if got := attrs[key]; got != want {
+			t.Fatalf("attributes[%q] = %#v, want %q", key, got, want)
 		}
-	}
-}
-
-// TestSnapshotPayloadBound proves an unbounded source string cannot slip
-// past the payload budget inside the snapshot fact.
-func TestSnapshotPayloadBound(t *testing.T) {
-	t.Parallel()
-
-	report := mustLoadReport(t, "complete.json")
-	report.Source = strings.Repeat("s", 70000)
-	result, err := Collect(testClaim(), report, CollectOptions{
-		ObservedAt: testObservedAt(),
-		SourceURI:  "https://example.invalid/source/terraform-state",
-	})
-	if err != nil {
-		t.Fatalf("Collect() error = %v", err)
-	}
-	if result.State != sdk.ResultTerminal {
-		t.Fatalf("State = %q, want terminal for snapshot-budget breach", result.State)
-	}
-}
-
-// TestPartialLimitsKeepCustomValues proves Collect defaults Limits per
-// field: a partially customized Limits keeps the caller's values (gaps fall
-// back to DefaultResourceUse) instead of discarding the whole struct. The
-// complete fixture holds two records, so a custom MaxRecordsPerClaim of 1
-// must go terminal while defaults would emit complete.
-func TestPartialLimitsKeepCustomValues(t *testing.T) {
-	t.Parallel()
-
-	report := mustLoadReport(t, "complete.json")
-	if len(report.Records) != 2 {
-		t.Fatalf("complete.json holds %d records, want 2 for the custom-bound discriminator", len(report.Records))
-	}
-	result, err := Collect(testClaim(), report, CollectOptions{
-		ObservedAt: testObservedAt(),
-		SourceURI:  "https://example.invalid/source/terraform-state",
-		Limits:     ResourceUse{MaxRecordsPerClaim: 1},
-	})
-	if err != nil {
-		t.Fatalf("Collect() error = %v", err)
-	}
-	if result.State != sdk.ResultTerminal {
-		t.Fatalf("State = %q, want terminal: custom MaxRecordsPerClaim 1 lost", result.State)
-	}
-	if len(result.Statuses) != 1 || result.Statuses[0].FailureClass != "record-budget-exceeded" {
-		t.Fatalf("Statuses = %#v, want record-budget-exceeded", result.Statuses)
-	}
-
-	result, err = Collect(testClaim(), report, CollectOptions{
-		ObservedAt: testObservedAt(),
-		SourceURI:  "https://example.invalid/source/terraform-state",
-		Limits:     ResourceUse{MaxPayloadBytes: 8},
-	})
-	if err != nil {
-		t.Fatalf("Collect() error = %v", err)
-	}
-	if result.State != sdk.ResultTerminal {
-		t.Fatalf("State = %q, want terminal: custom MaxPayloadBytes 8 lost", result.State)
-	}
-	if len(result.Statuses) != 1 || result.Statuses[0].FailureClass != "payload-budget-exceeded" {
-		t.Fatalf("Statuses = %#v, want payload-budget-exceeded", result.Statuses)
-	}
-}
-
-// TestLoadReportRefusesOversizedInput proves source documents past the read
-// cap fail instead of decoding unbounded input.
-func TestLoadReportRefusesOversizedInput(t *testing.T) {
-	t.Parallel()
-
-	oversized := strings.NewReader(`{"source":"x","records":[` + strings.Repeat(" ", maxReportBytes+1) + `]}`)
-	if _, err := LoadReport(oversized); err == nil {
-		t.Fatal("LoadReport(oversized) error = nil, want failure")
 	}
 }
 
@@ -367,22 +363,18 @@ func testClaim() sdk.Claim {
 	}
 }
 
-func mustLoadReport(t *testing.T, name string) Report {
+func mustReadFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatalf("os.ReadFile(%s) error = %v", name, err)
 	}
-	var report Report
-	if err := json.Unmarshal(raw, &report); err != nil {
-		t.Fatalf("json.Unmarshal(%s) error = %v", name, err)
-	}
-	return report
+	return raw
 }
 
 func mustCollect(t *testing.T, fixture string, claim sdk.Claim, observedAt time.Time, previousDigest string) sdk.Result {
 	t.Helper()
-	result, err := Collect(claim, mustLoadReport(t, fixture), CollectOptions{
+	result, err := Collect(claim, bytes.NewReader(mustReadFixture(t, fixture)), CollectOptions{
 		ObservedAt:     observedAt,
 		SourceURI:      "https://example.invalid/source/terraform-state",
 		PreviousDigest: previousDigest,

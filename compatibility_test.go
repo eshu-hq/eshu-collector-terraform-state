@@ -34,7 +34,14 @@ func TestCompatibilityMatrixSupportedPair(t *testing.T) {
 	}
 	result := mustCollect(t, "complete.json", testClaim(), testObservedAt(), "")
 	coreFacts, reserved := coreTestAuthorization(t)
-	report := conformance.Run(conformance.Request{Manifest: manifest, Fixtures: []sdk.Result{result}, Mode: conformance.ModeFixture, CoreFacts: coreFacts, ReservedFactKinds: reserved})
+	report := conformance.Run(conformance.Request{
+		Manifest:          manifest,
+		Fixtures:          []sdk.Result{result},
+		Mode:              conformance.ModeFixture,
+		PayloadSchemas:    corePayloadSchemas(t),
+		CoreFacts:         coreFacts,
+		ReservedFactKinds: reserved,
+	})
 	if !report.OK() {
 		t.Fatalf("supported pair findings = %#v, want passed", report.Findings)
 	}

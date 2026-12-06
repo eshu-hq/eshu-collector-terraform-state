@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2025-2026 eshu-hq
+
+package collector
+
+import (
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	tfstatev1 "github.com/eshu-hq/eshu-sdk/factschema/terraformstate/v1"
+)
+
+const (
+	// CompositeCaptureSkipReasonSchemaUnknown records a composite attribute not covered by schema.
+	CompositeCaptureSkipReasonSchemaUnknown = "schema_unknown"
+	// CompositeCaptureSkipReasonWalkerError records a composite attribute whose JSON shape mismatched schema.
+	CompositeCaptureSkipReasonWalkerError = "shape_mismatch"
+	// CompositeCaptureSkipReasonSensitiveSource records a composite attribute classified as sensitive.
+	CompositeCaptureSkipReasonSensitiveSource = "known_sensitive_key"
+	// CompositeCaptureSkipReasonUnknownRuleSet records a composite attribute skipped without initialized rules.
+	CompositeCaptureSkipReasonUnknownRuleSet = "unknown_rule_set"
+	// CompositeCaptureSkipReasonUnknownFieldKind records a composite attribute skipped with an unknown kind.
+	CompositeCaptureSkipReasonUnknownFieldKind = "unknown_field_kind"
+)
+
+// ProviderSchemaResolver answers whether a Terraform state resource or data
+// source attribute is covered by a loaded provider schema.
+type ProviderSchemaResolver interface {
+	HasAttribute(resourceType string, attributeKey string) bool
+}
+
+// SchemaResourceTypeReporter answers whether the resolver covers a resource type.
+type SchemaResourceTypeReporter interface {
+	HasResourceType(resourceType string) bool
+}
+
+// SchemaResourceTypeLister enumerates covered resource types.
+type SchemaResourceTypeLister interface {
+	CoveredResourceTypes() []string
+}
+
+// driftAttributeDenyTypes excludes resource types from allowlisted attribute
+// emission even when the contracts allowlist covers them.
+var driftAttributeDenyTypes = map[string]bool{
+	"aws_iam_policy": true,
+}
+
+type schemaResolver struct {
+	stateAttributes map[string]map[string]struct{}
+}
+
+// NewDriftAllowlistSchemaResolver returns a read-only ProviderSchemaResolver
+// seeded from the contract drift allowlist (tfstatev1.DriftAllowlistFor) and
+// the runtime compute drift keys, excluding hard-sensitive deny types.
+func NewDriftAllowlistSchemaResolver() ProviderSchemaResolver {
+	attrs := map[string]map[string]struct{}{}
+	addAttr := func(resourceType, attrKey string) {
+		resourceType = strings.TrimSpace(resourceType)
+		attrKey = strings.TrimSpace(attrKey)
+		if resourceType == "" || attrKey == "" || driftAttributeDenyTypes[resourceType] {
+			return
+		}
+		set, ok := attrs[resourceType]
+		if !ok {
+			set = map[string]struct{}{}
+			attrs[resourceType] = set
+		}
+		set[attrKey] = struct{}{}
+	}
+	for _, resourceType := range tfstatev1.DriftAllowlistResourceTypes() {
+		if driftAttributeDenyTypes[resourceType] {
+			continue
+		}
+		for _, path := range tfstatev1.DriftAllowlistFor(resourceType) {
+			head, _, _ := strings.Cut(path, ".")
+			addAttr(resourceType, head)
+		}
+	}
+	for _, key := range []string{"image_uri", "version", "package_type"} {
+		addAttr("aws_lambda_function", key)
+	}
+	addAttr("aws_ecs_task_definition", "container_definitions")
+	return &schemaResolver{stateAttributes: attrs}
+}
+
+func (r *schemaResolver) HasAttribute(resourceType string, attributeKey string) bool {
+	if r == nil {
+		return false
+	}
+	attrs, ok := r.stateAttributes[strings.TrimSpace(resourceType)]
+	if !ok {
+		return false
+	}
+	_, ok = attrs[strings.TrimSpace(attributeKey)]
+	return ok
+}
+
+func (r *schemaResolver) HasResourceType(resourceType string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.stateAttributes[strings.TrimSpace(resourceType)]
+	return ok
+}
+
+func (r *schemaResolver) CoveredResourceTypes() []string {
+	if r == nil {
+		return nil
+	}
+	out := make([]string, 0, len(r.stateAttributes))
+	for resourceType := range r.stateAttributes {
+		out = append(out, resourceType)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// defaultSchemaResolver loads an operator-provided ESHU_TERRAFORM_SCHEMA_DIR
+// bundle when configured, falling back to NewDriftAllowlistSchemaResolver.
+func defaultSchemaResolver() ProviderSchemaResolver {
+	base := NewDriftAllowlistSchemaResolver().(*schemaResolver)
+	schemaDir := strings.TrimSpace(os.Getenv("ESHU_TERRAFORM_SCHEMA_DIR"))
+	if schemaDir == "" {
+		return base
+	}
+	loaded, err := loadSchemaResolverFromDir(schemaDir)
+	if err != nil {
+		return base
+	}
+	for resourceType, keys := range base.stateAttributes {
+		set, ok := loaded.stateAttributes[resourceType]
+		if !ok {
+			set = map[string]struct{}{}
+			loaded.stateAttributes[resourceType] = set
+		}
+		for k := range keys {
+			set[k] = struct{}{}
+		}
+	}
+	return loaded
+}
+
+type providerSchemaBundle struct {
+	ProviderSchemas map[string]providerSchemaEntry `json:"provider_schemas"`
+}
+
+type providerSchemaEntry struct {
+	ResourceSchemas   map[string]schemaVersionEntry `json:"resource_schemas"`
+	DataSourceSchemas map[string]schemaVersionEntry `json:"data_source_schemas"`
+}
+
+type schemaVersionEntry struct {
+	Block schemaBlock `json:"block"`
+}
+
+type schemaBlock struct {
+	Attributes map[string]json.RawMessage `json:"attributes"`
+	BlockTypes map[string]json.RawMessage `json:"block_types"`
+}
+
+func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
+	resolved := &schemaResolver{stateAttributes: map[string]map[string]struct{}{}}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(entry.Name(), ".json") && !strings.HasSuffix(entry.Name(), ".json.gz") {
+			return nil
+		}
+		return loadSchemaBundleFile(resolved, path)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resolved, nil
+}
+
+func loadSchemaBundleFile(dst *schemaResolver, path string) error {
+	file, err := os.Open(path) // #nosec G304 -- operator-configured ESHU_TERRAFORM_SCHEMA_DIR bundle path
+	if err != nil {
+		return fmt.Errorf("open terraform schema %q: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	var reader io.Reader = file
+	if strings.HasSuffix(path, ".gz") {
+		gzReader, err := gzip.NewReader(file)
+		if err != nil {
+			return fmt.Errorf("open gzip terraform schema %q: %w", path, err)
+		}
+		defer func() { _ = gzReader.Close() }()
+		reader = gzReader
+	}
+
+	var bundle providerSchemaBundle
+	if err := json.NewDecoder(io.LimitReader(reader, maxStateBytes+1)).Decode(&bundle); err != nil {
+		return fmt.Errorf("decode terraform schema %q: %w", path, err)
+	}
+	for _, provider := range bundle.ProviderSchemas {
+		mergeSchemaEntries(dst, provider.ResourceSchemas)
+		mergeSchemaEntries(dst, provider.DataSourceSchemas)
+	}
+	return nil
+}
+
+func mergeSchemaEntries(dst *schemaResolver, entries map[string]schemaVersionEntry) {
+	for resourceType, schema := range entries {
+		resourceType = strings.TrimSpace(resourceType)
+		if resourceType == "" || driftAttributeDenyTypes[resourceType] {
+			continue
+		}
+		set, ok := dst.stateAttributes[resourceType]
+		if !ok {
+			set = map[string]struct{}{}
+			dst.stateAttributes[resourceType] = set
+		}
+		for attr := range schema.Block.Attributes {
+			set[attr] = struct{}{}
+		}
+		for block := range schema.Block.BlockTypes {
+			set[block] = struct{}{}
+		}
+	}
+}

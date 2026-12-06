@@ -3,7 +3,7 @@
 
 // Package collector is the standalone Eshu terraform-state collector: it
 // observes Terraform state artifacts and emits the seven terraform_state_*
-// fact kinds plus the three incident_routing kinds co-emitted from applied
+// fact kinds plus the two incident_routing kinds co-emitted from applied
 // state (see manifest.yaml), all at schema 1.0.0 under producer
 // dev.eshu.collector.terraform-state.
 //

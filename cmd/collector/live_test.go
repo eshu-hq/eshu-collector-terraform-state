@@ -85,7 +85,7 @@ func (stub stubLiveReader) ListKeys(_ context.Context, _, _, _ string) ([]string
 func TestRunSDKStdioLiveClaimCollects(t *testing.T) {
 	previous := liveReaderFactory
 	liveReaderFactory = func() (collector.SourceReader, error) {
-		return stubLiveReader{body: []byte(`{"resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`)}, nil
+		return stubLiveReader{body: []byte(`{"serial": 1, "lineage": "lin-live-stdio", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`)}, nil
 	}
 	defer func() { liveReaderFactory = previous }()
 
