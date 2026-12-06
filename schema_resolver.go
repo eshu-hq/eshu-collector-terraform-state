@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -166,8 +165,14 @@ type schemaBlock struct {
 }
 
 func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open terraform schema dir %q: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
 	resolved := &schemaResolver{stateAttributes: map[string]map[string]struct{}{}}
-	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(root.FS(), ".", func(relPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -177,7 +182,7 @@ func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
 		if !strings.HasSuffix(entry.Name(), ".json") && !strings.HasSuffix(entry.Name(), ".json.gz") {
 			return nil
 		}
-		return loadSchemaBundleFile(resolved, path)
+		return loadSchemaBundleFile(resolved, root, relPath)
 	})
 	if err != nil {
 		return nil, err
@@ -185,18 +190,18 @@ func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
 	return resolved, nil
 }
 
-func loadSchemaBundleFile(dst *schemaResolver, path string) error {
-	file, err := os.Open(path) // #nosec G304 -- operator-configured ESHU_TERRAFORM_SCHEMA_DIR bundle path
+func loadSchemaBundleFile(dst *schemaResolver, root *os.Root, relPath string) error {
+	file, err := root.Open(relPath)
 	if err != nil {
-		return fmt.Errorf("open terraform schema %q: %w", path, err)
+		return fmt.Errorf("open terraform schema %q: %w", relPath, err)
 	}
 	defer func() { _ = file.Close() }()
 
 	var reader io.Reader = file
-	if strings.HasSuffix(path, ".gz") {
+	if strings.HasSuffix(relPath, ".gz") {
 		gzReader, err := gzip.NewReader(file)
 		if err != nil {
-			return fmt.Errorf("open gzip terraform schema %q: %w", path, err)
+			return fmt.Errorf("open gzip terraform schema %q: %w", relPath, err)
 		}
 		defer func() { _ = gzReader.Close() }()
 		reader = gzReader
@@ -204,7 +209,7 @@ func loadSchemaBundleFile(dst *schemaResolver, path string) error {
 
 	var bundle providerSchemaBundle
 	if err := json.NewDecoder(io.LimitReader(reader, maxStateBytes+1)).Decode(&bundle); err != nil {
-		return fmt.Errorf("decode terraform schema %q: %w", path, err)
+		return fmt.Errorf("decode terraform schema %q: %w", relPath, err)
 	}
 	for _, provider := range bundle.ProviderSchemas {
 		mergeSchemaEntries(dst, provider.ResourceSchemas)
