@@ -294,7 +294,10 @@ func TestSchemaDirBundleAndEnvDefaults(t *testing.T) {
 	t.Setenv("ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS", "password,custom_sensitive")
 	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "env-v2")
 
-	resolver := defaultSchemaResolver()
+	resolver, err := defaultSchemaResolver()
+	if err != nil {
+		t.Fatalf("defaultSchemaResolver() error = %v", err)
+	}
 	if !resolver.HasAttribute("aws_custom_service", "custom_field") || !resolver.HasAttribute("aws_custom_service", "custom_block") {
 		t.Fatal("defaultSchemaResolver did not load custom resource attributes from schema dir")
 	}
@@ -304,6 +307,80 @@ func TestSchemaDirBundleAndEnvDefaults(t *testing.T) {
 	if DefaultRedactionKey().IsZero() || DefaultRedactionRuleSet().Version() != "env-v2" {
 		t.Fatal("env-configured redaction key/ruleset defaults not applied")
 	}
+}
+
+// TestSchemaDirFailureSurfacesErrorInsteadOfSilentFallback proves an explicitly
+// set but missing, empty, or corrupt ESHU_TERRAFORM_SCHEMA_DIR fails closed
+// instead of silently falling back to the base drift allowlist.
+func TestSchemaDirFailureSurfacesErrorInsteadOfSilentFallback(t *testing.T) {
+	state := `{"serial":1,"lineage":"lin-schema-err","resources":[{"mode":"managed","type":"aws_s3_bucket","name":"b","instances":[{"attributes":{"acl":"private"}}]}]}`
+
+	t.Run("missing directory", func(t *testing.T) {
+		t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", filepath.Join(t.TempDir(), "does-not-exist"))
+		if _, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
+			ObservedAt: testObservedAt(),
+			SourceURI:  "s3://b/schema.tfstate",
+		}); err == nil {
+			t.Fatal("Collect(missing ESHU_TERRAFORM_SCHEMA_DIR) error = nil, want failure")
+		}
+	})
+
+	t.Run("corrupt json file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "corrupt.json"), []byte("{not-json"), 0o600); err != nil {
+			t.Fatalf("WriteFile(corrupt.json) error = %v", err)
+		}
+		t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", dir)
+		if _, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
+			ObservedAt: testObservedAt(),
+			SourceURI:  "s3://b/schema.tfstate",
+		}); err == nil {
+			t.Fatal("Collect(corrupt json ESHU_TERRAFORM_SCHEMA_DIR) error = nil, want failure")
+		}
+	})
+
+	t.Run("empty directory", func(t *testing.T) {
+		t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", t.TempDir())
+		if _, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
+			ObservedAt: testObservedAt(),
+			SourceURI:  "s3://b/schema.tfstate",
+		}); err == nil {
+			t.Fatal("Collect(empty ESHU_TERRAFORM_SCHEMA_DIR) error = nil, want failure")
+		}
+	})
+
+	t.Run("corrupt gzip file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "bad.json.gz"), []byte("not-gzip"), 0o600); err != nil {
+			t.Fatalf("WriteFile(bad.json.gz) error = %v", err)
+		}
+		t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", dir)
+		if _, err := defaultSchemaResolver(); err == nil {
+			t.Fatal("defaultSchemaResolver(corrupt gzip) error = nil, want failure")
+		}
+	})
+
+	t.Run("json missing provider_schemas", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "wrong.json"), []byte(`{"wrong":true}`), 0o600); err != nil {
+			t.Fatalf("WriteFile(wrong.json) error = %v", err)
+		}
+		t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", dir)
+		if _, err := defaultSchemaResolver(); err == nil {
+			t.Fatal("defaultSchemaResolver(missing provider_schemas) error = nil, want failure")
+		}
+	})
+
+	t.Run("CollectLive fails closed on invalid schema dir", func(t *testing.T) {
+		t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", filepath.Join(t.TempDir(), "missing"))
+		live := LiveConfig{
+			Seeds:        []DiscoverySeed{{Kind: BackendS3, TargetScopeID: "s", Bucket: "b", Key: "k.tfstate", Region: "us-east-1"}},
+			TargetScopes: []TargetScope{{TargetScopeID: "s"}},
+		}
+		if _, err := CollectLive(context.Background(), liveTestClaim(), live, &fakeLiveReader{}, CollectOptions{ObservedAt: testObservedAt()}); err == nil {
+			t.Fatal("CollectLive(invalid ESHU_TERRAFORM_SCHEMA_DIR) error = nil, want failure")
+		}
+	})
 }
 
 // TestWarningClassificationAndLiveFailureShapes covers remaining warning

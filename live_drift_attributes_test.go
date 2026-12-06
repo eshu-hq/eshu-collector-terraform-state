@@ -236,3 +236,70 @@ func TestUnchangedDetectionMovesOnSerialBump(t *testing.T) {
 		t.Fatalf("bumped serial result = (%q, %q), want complete at serial 12", r2.State, r2.Generation.FreshnessHint)
 	}
 }
+
+// TestCollectRedactsECSTaskDefinitionContainerDefinitionsSecrets proves
+// aws_ecs_task_definition.container_definitions fails closed as a redaction
+// marker and never leaks embedded environment secrets into committed facts.
+func TestCollectRedactsECSTaskDefinitionContainerDefinitionsSecrets(t *testing.T) {
+	t.Parallel()
+
+	state := `{
+		"format_version": "1.0",
+		"terraform_version": "1.9.8",
+		"serial": 19,
+		"lineage": "lin-ecs-secret",
+		"resources": [{
+			"mode": "managed",
+			"type": "aws_ecs_task_definition",
+			"name": "app",
+			"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances": [{
+				"attributes": {
+					"arn": "arn:aws:ecs:us-east-1:123456789012:task-definition/app:4",
+					"family": "app",
+					"container_definitions": "[{\"name\":\"app\",\"image\":\"123456789012.dkr.ecr.us-east-1.amazonaws.com/app:v1\",\"environment\":[{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2-super-secret\"}]}]"
+				}
+			}]
+		}]
+	}`
+
+	result, err := Collect(liveTestClaim(), strings.NewReader(state), CollectOptions{
+		ObservedAt:  time.Now().UTC(),
+		SourceURI:   "s3://b/ecs.tfstate",
+		BackendKind: BackendS3,
+		Locator:     "s3://b/ecs.tfstate",
+	})
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	assertHostAccepts(t, result)
+
+	raw, err := json.Marshal(result.Facts)
+	if err != nil {
+		t.Fatalf("json.Marshal(result.Facts) error = %v", err)
+	}
+	if strings.Contains(string(raw), "hunter2-super-secret") {
+		t.Fatalf("emitted facts leak container_definitions secret: %s", raw)
+	}
+
+	var taskResource *sdk.Fact
+	for i := range result.Facts {
+		if result.Facts[i].Kind == FactKindStateResource && result.Facts[i].Payload["type"] == "aws_ecs_task_definition" {
+			taskResource = &result.Facts[i]
+			break
+		}
+	}
+	if taskResource == nil {
+		t.Fatalf("missing aws_ecs_task_definition resource fact in %+v", result.Facts)
+	}
+	attrs, ok := taskResource.Payload["attributes"].(map[string]any)
+	if !ok {
+		t.Fatalf("resource attributes = %#v, want map", taskResource.Payload["attributes"])
+	}
+	if !IsRedactedValue(attrs["container_definitions"]) {
+		t.Fatalf("attributes[container_definitions] = %#v, want redaction marker", attrs["container_definitions"])
+	}
+	if attrs["arn"] != "arn:aws:ecs:us-east-1:123456789012:task-definition/app:4" {
+		t.Fatalf("attributes[arn] = %#v, want preserved join key", attrs["arn"])
+	}
+}

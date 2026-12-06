@@ -23,6 +23,7 @@ allow-list before it's read.
 | `config.target_scopes[]` | For live S3 | None | Allow-list: provider, regions, backends, deployment mode |
 | `AWS_S3_ENDPOINT` (env) | No | Unset uses AWS regional endpoints | Trusted S3-compatible base URL (MinIO or offline mirror) |
 | `AWS_STS_ENDPOINT` (env) | No | Unset uses the AWS default | Endpoint for the workload-identity token exchange |
+| `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Unset uses built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
 
 Local flags mirror the file form: `--input`, `--source-uri`,
 `--previous-digest`, `--max-records`, `--max-payload-bytes`, and
@@ -39,6 +40,13 @@ Instance-metadata addresses are refused, plain `http` is accepted
 only on loopback (and, for S3 only, single-label in-cluster names
 such as `http://minio:9000`), and error text never echoes the
 value. There's no credential key anywhere in config.
+
+If `ESHU_TERRAFORM_SCHEMA_DIR` is set, it must point to a readable
+directory containing one or more `.json` or `.json.gz` Terraform
+provider schema files (`terraform providers schema -json`), which are
+merged on top of the built-in drift allowlist. When explicitly set, a
+missing, unreadable, empty, or corrupt schema directory fails closed
+instead of silently falling back to the built-in allowlist.
 
 ## Credentials and least privilege
 

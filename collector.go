@@ -156,7 +156,11 @@ func Collect(claim sdk.Claim, state io.Reader, opts CollectOptions) (sdk.Result,
 	}
 	resolver := opts.SchemaResolver
 	if resolver == nil {
-		resolver = defaultSchemaResolver()
+		var err error
+		resolver, err = defaultSchemaResolver()
+		if err != nil {
+			return sdk.Result{}, err
+		}
 	}
 
 	parsed, err := Parse(context.Background(), state, ParseOptions{

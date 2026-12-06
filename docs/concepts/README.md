@@ -42,9 +42,19 @@ collection in Eshu core owns that kind. It also doesn't emit
 owns.
 
 State files can hold secrets, so treat the input with care.
-Sensitive attribute values are redacted or withheld before
-emission; only allow-listed drift attribute leaves are emitted,
-and the hard-sensitive `aws_iam_policy` document is never emitted.
+Schema-covered non-sensitive attributes (from the built-in drift
+allowlist, `aws_lambda_function` runtime drift keys, and any
+configured `ESHU_TERRAFORM_SCHEMA_DIR` provider schemas) plus scalar
+identity join keys (`arn`, `id`, `name`, `self_link`, and `cluster` on
+`aws_ecs_*` resources) are preserved. Unknown-schema scalar attributes
+fail closed as HMAC-SHA256 redaction markers; composite attributes
+(objects and arrays) are walked and preserved only when schema-covered
+and non-sensitive per the redaction rule set, while uncovered or
+sensitive composites are dropped with warnings. Sensitive-named keys
+and hard-sensitive attributes (such as `aws_iam_policy.policy`,
+`aws_ssm_parameter.value`, `aws_lambda_function.environment`, and
+PagerDuty secrets) are omitted from payloads and recorded in
+`redactions`.
 
 ## Boundaries: what this never does
 

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/eshu-hq/eshu-sdk/factschema/identity"
@@ -68,20 +69,139 @@ func stateFreshnessHintForIdentity(lineage string, serial int64) string {
 
 func resourceAddress(resource resourceContext, instance instanceContext, instanceIndex int) string {
 	prefix := ""
-	if module := strings.TrimSpace(resource.Module); module != "" {
+	if module := normalizeModuleAddress(resource.Module); module != "" {
 		prefix = module + "."
 	}
 	if strings.TrimSpace(resource.Mode) == "data" {
 		prefix += "data."
 	}
 	address := prefix + strings.TrimSpace(resource.Type) + "." + strings.TrimSpace(resource.Name)
-	if instance.HasIndexKey {
+	deposed := strings.TrimSpace(instance.Deposed)
+	switch {
+	case instance.HasIndexKey && deposed != "":
+		return fmt.Sprintf("%s[key:%s:deposed:%s]", address, instance.IndexKeyHash, instanceDeposedHash(deposed))
+	case instance.HasIndexKey:
 		return fmt.Sprintf("%s[key:%s]", address, instance.IndexKeyHash)
-	}
-	if instanceIndex > 0 {
+	case deposed != "":
+		return fmt.Sprintf("%s[deposed:%s]", address, instanceDeposedHash(deposed))
+	case instanceIndex > 0:
 		return fmt.Sprintf("%s[index:%d]", address, instanceIndex)
+	default:
+		return address
 	}
-	return address
+}
+
+func instanceDeposedHash(deposed string) string {
+	return identity.StableID("TerraformStateInstanceDeposedKey", map[string]any{
+		"deposed": deposed,
+	})
+}
+
+// normalizeModuleAddress preserves plain and numeric-count module paths
+// (e.g. module.network.module.vpc, module.foo[0]) while hashing bracketed
+// string for_each keys (e.g. module.tenants["tenant-alpha@example.com"] ->
+// module.tenants[key:<hash>]) so raw tenant/PII keys never leak into facts.
+func normalizeModuleAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.ContainsRune(trimmed, '[') {
+		return trimmed
+	}
+	var out strings.Builder
+	out.Grow(len(trimmed))
+	rest := trimmed
+	for len(rest) > 0 {
+		openIdx := strings.IndexByte(rest, '[')
+		if openIdx < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:openIdx])
+		inner, after, closed := scanBracketSegment(rest[openIdx+1:])
+		if !closed {
+			out.WriteString("[key:")
+			out.WriteString(instanceIndexHash(rest[openIdx:]))
+			out.WriteByte(']')
+			break
+		}
+		switch {
+		case isNumericIndex(inner), isHashedBracketKey(inner):
+			out.WriteByte('[')
+			out.WriteString(inner)
+			out.WriteByte(']')
+		default:
+			key := unquoteModuleKey(inner)
+			out.WriteString("[key:")
+			out.WriteString(instanceIndexHash(key))
+			out.WriteByte(']')
+		}
+		rest = after
+	}
+	return out.String()
+}
+
+func scanBracketSegment(s string) (inner, after string, closed bool) {
+	if strings.HasPrefix(s, `"`) {
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\\' {
+				i++
+				continue
+			}
+			if s[i] == '"' {
+				if i+1 >= len(s) {
+					return "", "", false
+				}
+				if s[i+1] == ']' {
+					return s[:i+1], s[i+2:], true
+				}
+				if closeIdx := strings.IndexByte(s[i+1:], ']'); closeIdx >= 0 {
+					end := i + 1 + closeIdx
+					return s[:end], s[end+1:], true
+				}
+				return "", "", false
+			}
+		}
+		return "", "", false
+	}
+	closeIdx := strings.IndexByte(s, ']')
+	if closeIdx < 0 {
+		return "", "", false
+	}
+	return s[:closeIdx], s[closeIdx+1:], true
+}
+
+func isNumericIndex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHashedBracketKey(s string) bool {
+	hexPart, ok := strings.CutPrefix(s, "key:")
+	if !ok || len(hexPart) != 64 {
+		return false
+	}
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func unquoteModuleKey(inner string) string {
+	if len(inner) >= 2 && inner[0] == '"' && inner[len(inner)-1] == '"' {
+		if unquoted, err := strconv.Unquote(inner); err == nil {
+			return unquoted
+		}
+	}
+	return inner
 }
 
 func validateResourceIdentity(resource resourceContext) error {

@@ -23,6 +23,7 @@ type resourceContext struct {
 type instanceContext struct {
 	HasIndexKey  bool
 	IndexKeyHash string
+	Deposed      string
 }
 
 func (p *stateParser) readResources() error {
@@ -69,7 +70,11 @@ func (p *stateParser) readResource(resourceIndex int) error {
 		case "name":
 			resource.Name, err = readString(p.decoder, "terraform state resource name")
 		case "module":
-			resource.Module, err = readString(p.decoder, "terraform state resource module")
+			var rawModule string
+			rawModule, err = readString(p.decoder, "terraform state resource module")
+			if err == nil {
+				resource.Module = normalizeModuleAddress(rawModule)
+			}
 		case "provider":
 			resource.Provider, err = readString(p.decoder, "terraform state resource provider")
 		case "instances":
@@ -144,6 +149,12 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 				instance.HasIndexKey = true
 				instance.IndexKeyHash = instanceIndexHash(value)
 			}
+		case "deposed":
+			deposed, err := readString(p.decoder, "terraform state resource instance deposed")
+			if err != nil {
+				return err
+			}
+			instance.Deposed = strings.TrimSpace(deposed)
 		case "attributes":
 			readAttributes, err := p.readAttributeValues(strings.TrimSpace(resource.Type))
 			if err != nil {
@@ -194,12 +205,13 @@ func (p *stateParser) emitResourceInstance(
 		return err
 	}
 	address := resourceAddress(resource, instance, instanceIndex)
+	module := normalizeModuleAddress(resource.Module)
 	payload := map[string]any{
 		"address":  address,
 		"mode":     strings.TrimSpace(resource.Mode),
 		"type":     strings.TrimSpace(resource.Type),
 		"name":     strings.TrimSpace(resource.Name),
-		"module":   strings.TrimSpace(resource.Module),
+		"module":   module,
 		"provider": strings.TrimSpace(resource.Provider),
 	}
 	if len(attributes) > 0 {
@@ -214,7 +226,7 @@ func (p *stateParser) emitResourceInstance(
 			Mode:               stringPtr(strings.TrimSpace(resource.Mode)),
 			ResourceType:       stringPtr(strings.TrimSpace(resource.Type)),
 			Name:               stringPtr(strings.TrimSpace(resource.Name)),
-			Module:             stringPtr(strings.TrimSpace(resource.Module)),
+			Module:             stringPtr(module),
 			Provider:           stringPtr(strings.TrimSpace(resource.Provider)),
 			CorrelationAnchors: typedCorrelationAnchors(anchors),
 			Attributes:         attributes,
@@ -222,7 +234,7 @@ func (p *stateParser) emitResourceInstance(
 	}); err != nil {
 		return err
 	}
-	if err := p.emitModuleObservation(resource.Module, address); err != nil {
+	if err := p.emitModuleObservation(module, address); err != nil {
 		return err
 	}
 	if err := p.emitProviderBinding(address, resource.Provider); err != nil {

@@ -85,7 +85,6 @@ func NewDriftAllowlistSchemaResolver() ProviderSchemaResolver {
 	for _, key := range []string{"image_uri", "version", "package_type"} {
 		addAttr("aws_lambda_function", key)
 	}
-	addAttr("aws_ecs_task_definition", "container_definitions")
 	return &schemaResolver{stateAttributes: attrs}
 }
 
@@ -122,16 +121,19 @@ func (r *schemaResolver) CoveredResourceTypes() []string {
 }
 
 // defaultSchemaResolver loads an operator-provided ESHU_TERRAFORM_SCHEMA_DIR
-// bundle when configured, falling back to NewDriftAllowlistSchemaResolver.
-func defaultSchemaResolver() ProviderSchemaResolver {
+// bundle when configured, failing closed on unreadable, empty, or corrupt
+// schema directories instead of silently falling back to the built-in drift
+// allowlist. When ESHU_TERRAFORM_SCHEMA_DIR is unset, it returns
+// NewDriftAllowlistSchemaResolver.
+func defaultSchemaResolver() (ProviderSchemaResolver, error) {
 	base := NewDriftAllowlistSchemaResolver().(*schemaResolver)
 	schemaDir := strings.TrimSpace(os.Getenv("ESHU_TERRAFORM_SCHEMA_DIR"))
 	if schemaDir == "" {
-		return base
+		return base, nil
 	}
 	loaded, err := loadSchemaResolverFromDir(schemaDir)
 	if err != nil {
-		return base
+		return nil, fmt.Errorf("load ESHU_TERRAFORM_SCHEMA_DIR %q: %w", schemaDir, err)
 	}
 	for resourceType, keys := range base.stateAttributes {
 		set, ok := loaded.stateAttributes[resourceType]
@@ -143,7 +145,7 @@ func defaultSchemaResolver() ProviderSchemaResolver {
 			set[k] = struct{}{}
 		}
 	}
-	return loaded
+	return loaded, nil
 }
 
 type providerSchemaBundle struct {
@@ -172,6 +174,7 @@ func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
 	defer func() { _ = root.Close() }()
 
 	resolved := &schemaResolver{stateAttributes: map[string]map[string]struct{}{}}
+	bundleFiles := 0
 	err = fs.WalkDir(root.FS(), ".", func(relPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -182,10 +185,14 @@ func loadSchemaResolverFromDir(dir string) (*schemaResolver, error) {
 		if !strings.HasSuffix(entry.Name(), ".json") && !strings.HasSuffix(entry.Name(), ".json.gz") {
 			return nil
 		}
+		bundleFiles++
 		return loadSchemaBundleFile(resolved, root, relPath)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if bundleFiles == 0 {
+		return nil, fmt.Errorf("no terraform schema bundles (.json or .json.gz) found in %q", dir)
 	}
 	return resolved, nil
 }
@@ -210,6 +217,9 @@ func loadSchemaBundleFile(dst *schemaResolver, root *os.Root, relPath string) er
 	var bundle providerSchemaBundle
 	if err := json.NewDecoder(io.LimitReader(reader, maxStateBytes+1)).Decode(&bundle); err != nil {
 		return fmt.Errorf("decode terraform schema %q: %w", relPath, err)
+	}
+	if bundle.ProviderSchemas == nil {
+		return fmt.Errorf("decode terraform schema %q: missing provider_schemas", relPath)
 	}
 	for _, provider := range bundle.ProviderSchemas {
 		mergeSchemaEntries(dst, provider.ResourceSchemas)

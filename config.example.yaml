@@ -35,6 +35,13 @@ config:
   # carries the same gate for the IRSA exchange, without the single-label
   # allowance.
   #   AWS_S3_ENDPOINT=http://localhost:9000
+  #
+  # Optional provider schema directory override: set ESHU_TERRAFORM_SCHEMA_DIR
+  # on the collector process to a directory of .json / .json.gz bundles from
+  # `terraform providers schema -json`. Loaded attributes are merged on top of
+  # the built-in drift allowlist; if set to a missing, empty, unreadable, or
+  # corrupt directory, collection fails closed instead of falling back silently.
+  #   ESHU_TERRAFORM_SCHEMA_DIR=/etc/eshu/terraform-schemas
   # discovery:
   #   backend_filters:
   #     - target_scope_id: ops-qa-aws

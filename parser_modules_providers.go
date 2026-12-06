@@ -22,7 +22,7 @@ type providerBinding struct {
 }
 
 func (p *stateParser) emitModuleObservation(moduleAddress string, resourceAddress string) error {
-	moduleAddress = strings.TrimSpace(moduleAddress)
+	moduleAddress = normalizeModuleAddress(moduleAddress)
 	if moduleAddress == "" {
 		return nil
 	}

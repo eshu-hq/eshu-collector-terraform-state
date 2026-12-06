@@ -42,6 +42,13 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 	if reader == nil {
 		return sdk.Result{}, fmt.Errorf("live state reader must not be nil")
 	}
+	if opts.SchemaResolver == nil {
+		resolver, err := defaultSchemaResolver()
+		if err != nil {
+			return sdk.Result{}, err
+		}
+		opts.SchemaResolver = resolver
+	}
 
 	exact, listings, err := ResolveLiveCandidates(live)
 	if err != nil {
