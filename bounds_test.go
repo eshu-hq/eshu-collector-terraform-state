@@ -5,6 +5,7 @@ package collector
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"strings"
@@ -129,5 +130,62 @@ func TestCollectRefusesOversizedInput(t *testing.T) {
 		SourceURI:  "https://example.invalid/source/terraform-state",
 	}); err == nil {
 		t.Fatal("Collect(oversized) error = nil, want failure")
+	}
+}
+
+// TestParseMaxFactsPerClaimAccountsForSnapshotAndStopsRetaining proves Parse
+// counts the unconditional snapshot fact against MaxFactsPerClaim and stops
+// retaining facts once the cap is tripped.
+func TestParseMaxFactsPerClaimAccountsForSnapshotAndStopsRetaining(t *testing.T) {
+	t.Parallel()
+
+	raw := mustReadFixture(t, "complete.json")
+	baseOpts := testParseOptions(t, StateKey{BackendKind: "s3", Locator: "bucket/env.tfstate"}, nil, nil)
+	full, err := Parse(context.Background(), bytes.NewReader(raw), baseOpts)
+	if err != nil {
+		t.Fatalf("Parse(unbounded) error = %v", err)
+	}
+	if len(full.Facts) < 3 {
+		t.Fatalf("expected at least 3 facts in complete.json, got %d", len(full.Facts))
+	}
+	bodyCount := len(full.Facts) - 1
+
+	// MaxFactsPerClaim == bodyCount must trip ExceedsRecordCap because snapshot + bodyCount == bodyCount+1.
+	cappedOpts := baseOpts
+	cappedOpts.MaxFactsPerClaim = bodyCount
+	capped, err := Parse(context.Background(), bytes.NewReader(raw), cappedOpts)
+	if err != nil {
+		t.Fatalf("Parse(capped) error = %v", err)
+	}
+	if !capped.ExceedsRecordCap {
+		t.Fatalf("ExceedsRecordCap = false for MaxFactsPerClaim=%d with %d total facts, want true", bodyCount, len(full.Facts))
+	}
+
+	// Exact fit MaxFactsPerClaim == len(full.Facts) succeeds without tripping.
+	exactOpts := baseOpts
+	exactOpts.MaxFactsPerClaim = len(full.Facts)
+	exact, err := Parse(context.Background(), bytes.NewReader(raw), exactOpts)
+	if err != nil {
+		t.Fatalf("Parse(exact) error = %v", err)
+	}
+	if exact.ExceedsRecordCap {
+		t.Fatalf("ExceedsRecordCap = true for exact MaxFactsPerClaim=%d, want false", len(full.Facts))
+	}
+
+	// Direct emitBodyFact check: once exceedsRecordCap trips, seenFacts stops growing.
+	parser := &stateParser{
+		options:   ParseOptions{MaxFactsPerClaim: 2},
+		seenFacts: make(map[string]sdk.Fact),
+	}
+	for i, key := range []string{"k1", "k2", "k3", "k4"} {
+		if err := parser.emitBodyFact(sdk.Fact{Kind: FactKindStateResource, StableKey: key}); err != nil {
+			t.Fatalf("emitBodyFact(%d) error = %v", i, err)
+		}
+	}
+	if !parser.exceedsRecordCap {
+		t.Fatal("expected exceedsRecordCap=true for MaxFactsPerClaim=2 after 2nd body fact")
+	}
+	if len(parser.seenFacts) != 1 || len(parser.bodyFacts) != 1 {
+		t.Fatalf("expected 1 retained body fact after cap trip, got seen=%d body=%d", len(parser.seenFacts), len(parser.bodyFacts))
 	}
 }

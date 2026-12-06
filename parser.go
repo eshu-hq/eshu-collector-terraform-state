@@ -318,6 +318,9 @@ func (p *stateParser) emitBodyFact(fact sdk.Fact) error {
 	if err := p.checkContext(); err != nil {
 		return err
 	}
+	if p.exceedsRecordCap {
+		return nil
+	}
 	dedupeKey := fact.Kind + "\x00" + fact.StableKey
 	if existing, ok := p.seenFacts[dedupeKey]; ok {
 		existingJSON, errA := json.Marshal(existing.Payload)
@@ -327,11 +330,11 @@ func (p *stateParser) emitBodyFact(fact sdk.Fact) error {
 		}
 		return fmt.Errorf("duplicate fact %q with conflicting payload at stable_key %q", fact.Kind, fact.StableKey)
 	}
-	p.seenFacts[dedupeKey] = fact
-	if p.options.MaxFactsPerClaim > 0 && len(p.bodyFacts)+1 > p.options.MaxFactsPerClaim {
+	if p.options.MaxFactsPerClaim > 0 && len(p.bodyFacts)+2 > p.options.MaxFactsPerClaim {
 		p.exceedsRecordCap = true
 		return nil
 	}
+	p.seenFacts[dedupeKey] = fact
 	p.bodyFacts = append(p.bodyFacts, fact)
 	return nil
 }
