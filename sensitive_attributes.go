@@ -6,10 +6,16 @@ package collector
 import "strings"
 
 var hardSensitiveStateAttributes = map[string]map[string]struct{}{
+	"aws_batch_job_definition": {
+		"container_properties": {},
+	},
 	"aws_cloudwatch_event_target": {
 		"input":             {},
 		"input_path":        {},
 		"input_transformer": {},
+	},
+	"aws_ecs_task_definition": {
+		"container_definitions": {},
 	},
 	"aws_iam_policy": {
 		"policy": {},

@@ -5,6 +5,7 @@ package collector
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -67,14 +69,38 @@ func (k RedactionKey) IsZero() bool {
 	return len(k.material) == 0
 }
 
+var (
+	ephemeralKeyOnce     sync.Once
+	ephemeralKeyMaterial []byte
+)
+
+func ephemeralRedactionKeyMaterial() []byte {
+	ephemeralKeyOnce.Do(func() {
+		buf := make([]byte, 32)
+		if _, err := rand.Read(buf); err != nil {
+			panic(fmt.Sprintf("generate ephemeral terraform state redaction key: %v", err))
+		}
+		ephemeralKeyMaterial = buf
+	})
+	copied := make([]byte, len(ephemeralKeyMaterial))
+	copy(copied, ephemeralKeyMaterial)
+	return copied
+}
+
+// IsDefaultRedactionKeyEphemeral reports whether ESHU_TFSTATE_REDACTION_KEY is
+// unset so DefaultRedactionKey falls back to a process-scoped CSPRNG key.
+func IsDefaultRedactionKeyEphemeral() bool {
+	return strings.TrimSpace(os.Getenv("ESHU_TFSTATE_REDACTION_KEY")) == ""
+}
+
 // DefaultRedactionKey returns a non-zero redaction key from
-// ESHU_TFSTATE_REDACTION_KEY when set, or a deterministic process default for
-// local fixture/standalone execution.
+// ESHU_TFSTATE_REDACTION_KEY when set, or a process-unique CSPRNG key when
+// unset (never a hard-coded public constant).
 func DefaultRedactionKey() RedactionKey {
 	if raw := strings.TrimSpace(os.Getenv("ESHU_TFSTATE_REDACTION_KEY")); raw != "" {
 		return RedactionKey{material: []byte(raw)}
 	}
-	return RedactionKey{material: []byte("eshu-terraform-state-default-redaction-key")}
+	return RedactionKey{material: ephemeralRedactionKeyMaterial()}
 }
 
 // RedactionValue is a redaction result that can replace a sensitive scalar in

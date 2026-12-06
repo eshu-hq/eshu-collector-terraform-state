@@ -137,7 +137,15 @@ func firstLine(message string) string {
 func logHealth(stderr io.Writer, health collector.Health, resource collector.ResourceUse) {
 	// Error and digest strings here never carry credentials: collection
 	// errors never echo URIs or payloads, and digests are opaque hashes.
-	line, err := json.Marshal(map[string]any{"health": health, "resource": resource})
+	keyMode := "configured"
+	if collector.IsDefaultRedactionKeyEphemeral() {
+		keyMode = "ephemeral"
+	}
+	line, err := json.Marshal(map[string]any{
+		"health":             health,
+		"resource":           resource,
+		"redaction_key_mode": keyMode,
+	})
 	if err != nil {
 		return
 	}

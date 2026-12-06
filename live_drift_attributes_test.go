@@ -4,8 +4,11 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -296,10 +299,104 @@ func TestCollectRedactsECSTaskDefinitionContainerDefinitionsSecrets(t *testing.T
 	if !ok {
 		t.Fatalf("resource attributes = %#v, want map", taskResource.Payload["attributes"])
 	}
-	if !IsRedactedValue(attrs["container_definitions"]) {
-		t.Fatalf("attributes[container_definitions] = %#v, want redaction marker", attrs["container_definitions"])
+	if val, present := attrs["container_definitions"]; present && !IsRedactedValue(val) {
+		t.Fatalf("attributes[container_definitions] = %#v, want omitted or redaction marker", val)
+	}
+	foundRedaction := false
+	for _, r := range taskResource.Redactions {
+		if r.Field == "attributes.container_definitions" && r.Reason == ReasonKnownSensitiveKey {
+			foundRedaction = true
+			break
+		}
+	}
+	if !foundRedaction {
+		t.Fatalf("expected container_definitions in fact.Redactions, got %+v", taskResource.Redactions)
 	}
 	if attrs["arn"] != "arn:aws:ecs:us-east-1:123456789012:task-definition/app:4" {
 		t.Fatalf("attributes[arn] = %#v, want preserved join key", attrs["arn"])
+	}
+}
+
+// TestCollectSchemaDirStillRedactsECSTaskDefinitionContainerDefinitions proves
+// an operator-supplied ESHU_TERRAFORM_SCHEMA_DIR bundle declaring
+// aws_ecs_task_definition.container_definitions cannot reopen the plaintext
+// secret leak because hardSensitiveStateAttributes fails closed first.
+func TestCollectSchemaDirStillRedactsECSTaskDefinitionContainerDefinitions(t *testing.T) {
+	schemaDir := t.TempDir()
+	bundle := `{"provider_schemas":{"registry.terraform.io/hashicorp/aws":{"resource_schemas":{"aws_ecs_task_definition":{"block":{"attributes":{"arn":{},"family":{},"container_definitions":{}}}}}}}}`
+	if err := os.WriteFile(filepath.Join(schemaDir, "aws.json"), []byte(bundle), 0o600); err != nil {
+		t.Fatalf("WriteFile(aws.json) error = %v", err)
+	}
+	t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", schemaDir)
+
+	state := `{
+		"format_version": "1.0",
+		"terraform_version": "1.8.0",
+		"serial": 4,
+		"lineage": "lin-ecs-schema-dir-secret",
+		"resources": [{
+			"mode": "managed",
+			"type": "aws_ecs_task_definition",
+			"name": "app",
+			"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances": [{
+				"attributes": {
+					"arn": "arn:aws:ecs:us-east-1:123456789012:task-definition/app:5",
+					"family": "app",
+					"container_definitions": "[{\"name\":\"app\",\"environment\":[{\"name\":\"DB_PASSWORD\",\"value\":\"hunter2-super-secret\"}]}]"
+				}
+			}]
+		}]
+	}`
+
+	result, err := Collect(liveTestClaim(), strings.NewReader(state), CollectOptions{
+		ObservedAt:  time.Now().UTC(),
+		SourceURI:   "s3://b/ecs.tfstate",
+		BackendKind: BackendS3,
+		Locator:     "s3://b/ecs.tfstate",
+	})
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	assertHostAccepts(t, result)
+
+	raw, err := json.Marshal(result.Facts)
+	if err != nil {
+		t.Fatalf("json.Marshal(result.Facts) error = %v", err)
+	}
+	if strings.Contains(string(raw), "hunter2-super-secret") {
+		t.Fatalf("schema-dir path leaked container_definitions secret: %s", raw)
+	}
+	if !strings.Contains(string(raw), "arn:aws:ecs:us-east-1:123456789012:task-definition/app:5") {
+		t.Fatalf("expected ARN join key to remain preserved: %s", raw)
+	}
+}
+
+// TestDefaultRedactionKeyUsesEphemeralCSPRNGWhenUnset proves an unset
+// ESHU_TFSTATE_REDACTION_KEY never falls back to a public constant.
+func TestDefaultRedactionKeyUsesEphemeralCSPRNGWhenUnset(t *testing.T) {
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "")
+	if !IsDefaultRedactionKeyEphemeral() {
+		t.Fatal("IsDefaultRedactionKeyEphemeral() = false when env unset, want true")
+	}
+	keyA := DefaultRedactionKey()
+	keyB := DefaultRedactionKey()
+	if len(keyA.material) != 32 {
+		t.Fatalf("len(ephemeral key) = %d, want 32", len(keyA.material))
+	}
+	if string(keyA.material) == "eshu-terraform-state-default-redaction-key" {
+		t.Fatal("DefaultRedactionKey() must not return a hard-coded public constant")
+	}
+	if !bytes.Equal(keyA.material, keyB.material) {
+		t.Fatal("DefaultRedactionKey() should stay stable within a single process")
+	}
+
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "operator-secret-key")
+	if IsDefaultRedactionKeyEphemeral() {
+		t.Fatal("IsDefaultRedactionKeyEphemeral() = true when env set, want false")
+	}
+	configured := DefaultRedactionKey()
+	if string(configured.material) != "operator-secret-key" {
+		t.Fatalf("configured key = %q, want operator-secret-key", string(configured.material))
 	}
 }
