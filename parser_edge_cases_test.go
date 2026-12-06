@@ -193,7 +193,7 @@ func TestCompositeLeafTagsOutputsAndAliases(t *testing.T) {
 	}
 
 	warningReasons := map[string]bool{}
-	var sawAlias, sawAnchor, sawCompositeOutput bool
+	var sawAlias, sawAnchor, sawCompositeOutput, sawFourthIndexless bool
 	for _, fact := range res.Facts {
 		switch fact.Kind {
 		case FactKindStateWarning:
@@ -206,14 +206,17 @@ func TestCompositeLeafTagsOutputsAndAliases(t *testing.T) {
 			if anchors, ok := fact.Payload["correlation_anchors"].([]any); ok && len(anchors) > 0 {
 				sawAnchor = true
 			}
-			if _, ok := fact.Payload["address"]; ok && strings.Contains(fact.Payload["address"].(string), "[index:3]") {
-				// Fourth indexless instance preserved cleanly!
+			if addr, ok := fact.Payload["address"].(string); ok && strings.Contains(addr, "[index:3]") {
+				sawFourthIndexless = true
 			}
 		case FactKindStateOutput:
 			if fact.Payload["name"] == "sensitive_map" && fact.Payload["value_shape"] == "composite" {
 				sawCompositeOutput = true
 			}
 		}
+	}
+	if !sawFourthIndexless {
+		t.Fatal("expected fourth indexless instance address containing [index:3]")
 	}
 	for _, wantWarn := range []string{
 		"output_value_dropped:sensitive_composite_output",

@@ -25,12 +25,7 @@ type attributeValue struct {
 	PreclassifiedDecision RedactionDecision
 }
 
-var (
-	errCompositeShapeMismatch   = errors.New("terraform state composite shape mismatch")
-	errCompositeSchemaUnknown   = errors.New("terraform state composite is not covered by provider schema")
-	errCompositeSensitiveSource = errors.New("terraform state composite source is classified as sensitive")
-	errCompositeUnknownRuleSet  = errors.New("terraform state composite skipped because redaction rules are not initialized")
-)
+var errCompositeShapeMismatch = errors.New("terraform state composite shape mismatch")
 
 func (p *stateParser) readAttributeValues(resourceType string) ([]attributeValue, error) {
 	if err := readOpeningDelim(p.decoder, '{', "terraform state resource attributes"); err != nil {
