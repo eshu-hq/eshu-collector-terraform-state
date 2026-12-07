@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -268,4 +269,72 @@ func TestLogHealthReportsRedactionKeyModeAndRuleSetVersion(t *testing.T) {
 	if payload["redaction_rule_set_version"] != "ops-v3" {
 		t.Fatalf("redaction_rule_set_version = %#v, want ops-v3", payload["redaction_rule_set_version"])
 	}
+}
+
+// TestMissingLineageFileModeSurfacesWarningFactAndStderrLog proves both
+// --input and --sdk-stdio file mode surface a classified blocking
+// terraform_state_warning ResultPartial plus a structured stderr warning line
+// instead of silently emitting an empty-lineage snapshot.
+func TestMissingLineageFileModeSurfacesWarningFactAndStderrLog(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "missing-lineage.tfstate")
+	if err := os.WriteFile(missingPath, []byte(`{"format_version":"1.0","serial":4,"lineage":null,"resources":[]}`), 0o600); err != nil {
+		t.Fatalf("WriteFile error = %v", err)
+	}
+
+	assertMissingIdentityOutput := func(t *testing.T, stdout, stderr string) {
+		t.Helper()
+		var result sdk.Result
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+			t.Fatalf("json.Unmarshal(result) error = %v (stdout=%q)", err, stdout)
+		}
+		if result.State != sdk.ResultPartial {
+			t.Fatalf("State = %q, want partial", result.State)
+		}
+		if len(result.Facts) != 1 || result.Facts[0].Kind != collector.FactKindStateWarning {
+			t.Fatalf("facts = %+v, want 1 terraform_state_warning and 0 snapshots", result.Facts)
+		}
+		payload := result.Facts[0].Payload
+		if payload["warning_kind"] != collector.WarningKindMissingIdentity || payload["reason"] != collector.ReasonMissingLineage ||
+			payload["severity"] != collector.SeverityBlocking || payload["actionability"] != collector.ActionabilityBlockingEvidence {
+			t.Fatalf("warning payload = %#v", payload)
+		}
+		if strings.Contains(stdout, missingPath) || strings.Contains(stderr, missingPath) {
+			t.Fatalf("output leaked local state path %q", missingPath)
+		}
+		if !strings.Contains(stderr, "collector warning: ") || !strings.Contains(stderr, `"warning_kind":"state_missing_identity"`) {
+			t.Fatalf("stderr missing structured warning line: %q", stderr)
+		}
+		// Health JSON parsing must still succeed cleanly after warning line.
+		_ = stderrHealth(t, stderr)
+	}
+
+	t.Run("local flags", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"--input", missingPath}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("run(--input missing lineage) error = %v, want nil with partial warning", err)
+		}
+		assertMissingIdentityOutput(t, stdout.String(), stderr.String())
+	})
+
+	t.Run("sdk-stdio file input", func(t *testing.T) {
+		request := sdkRequest{
+			ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
+			Claim:           sdk.Claim{Scope: sdk.Scope{ID: "component:terraform-state-primary", Kind: "component"}},
+			Config: map[string]any{
+				"source": map[string]any{"input": missingPath},
+			},
+		}
+		var stdin bytes.Buffer
+		if err := json.NewEncoder(&stdin).Encode(request); err != nil {
+			t.Fatalf("json.Encode(request) error = %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"--sdk-stdio"}, &stdin, &stdout, &stderr); err != nil {
+			t.Fatalf("run(--sdk-stdio file missing lineage) error = %v, want nil with partial warning", err)
+		}
+		assertMissingIdentityOutput(t, stdout.String(), stderr.String())
+	})
 }

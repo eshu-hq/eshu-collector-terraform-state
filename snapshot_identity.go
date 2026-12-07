@@ -6,10 +6,15 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 )
+
+// ErrStateMissingIdentity is returned when a Terraform state document lacks a
+// non-blank snapshot lineage identity (omitted, null, or whitespace-only).
+var ErrStateMissingIdentity = errors.New("terraform state lineage must not be blank")
 
 // SnapshotIdentity is the top-level Terraform state identity needed to build a
 // durable state-snapshot generation before full fact parsing.
@@ -67,7 +72,7 @@ func ReadSnapshotIdentity(ctx context.Context, reader io.Reader) (SnapshotIdenti
 		return SnapshotIdentity{}, fmt.Errorf("close terraform state object: %w", err)
 	}
 	if strings.TrimSpace(identity.Lineage) == "" {
-		return SnapshotIdentity{}, fmt.Errorf("terraform state lineage must not be blank")
+		return SnapshotIdentity{}, ErrStateMissingIdentity
 	}
 	if identity.Serial < 0 {
 		return SnapshotIdentity{}, fmt.Errorf("terraform state serial must not be negative")

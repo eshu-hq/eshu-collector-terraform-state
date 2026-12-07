@@ -35,6 +35,12 @@ const (
 	// ReasonResourceTypeNotInSchemaBundle means the provider is present in the
 	// schema bundle, but the resource type is missing.
 	ReasonResourceTypeNotInSchemaBundle = "resource_type_not_in_schema_bundle"
+	// WarningKindMissingIdentity marks a Terraform state document whose
+	// snapshot identity lacks a non-blank lineage.
+	WarningKindMissingIdentity = "state_missing_identity"
+	// ReasonMissingLineage means the state document omitted lineage, set it to
+	// null, or supplied only whitespace.
+	ReasonMissingLineage = "missing_lineage"
 )
 
 const (
@@ -76,6 +82,10 @@ func ClassifyWarning(warningKind string, reason string) (WarningClassification, 
 	case "state_missing":
 		switch reason {
 		case reasonSourceMissing, "s3_not_found", "path_not_found":
+			return blockingEvidenceClassification(), true
+		}
+	case WarningKindMissingIdentity:
+		if reason == ReasonMissingLineage {
 			return blockingEvidenceClassification(), true
 		}
 	case "state_too_large":

@@ -137,3 +137,66 @@ func TestRunSDKStdioLiveClaimCollects(t *testing.T) {
 		t.Fatalf("health snapshot missing the request timeout: %q", stderr.String())
 	}
 }
+
+// TestRunSDKStdioLiveMissingLineageSurfacesWarning proves live stdio claims
+// against a state file lacking lineage emit a classified blocking warning
+// ResultPartial on stdout and a structured warning line on stderr instead of
+// emitting an empty-lineage snapshot or crashing without warning facts.
+func TestRunSDKStdioLiveMissingLineageSurfacesWarning(t *testing.T) {
+	previous := liveReaderFactory
+	liveReaderFactory = func() (collector.SourceReader, error) {
+		return stubLiveReader{body: []byte(`{"serial": 5, "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`)}, nil
+	}
+	defer func() { liveReaderFactory = previous }()
+
+	request := sdkRequest{
+		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
+		Claim:           sdk.Claim{Scope: sdk.Scope{ID: "component:terraform-state-primary", Kind: "component"}},
+		Config: map[string]any{
+			"discovery": map[string]any{
+				"backend_filters": []any{
+					map[string]any{
+						"target_scope_id": "ops-qa-aws",
+						"backend_kind":    "s3",
+						"bucket":          "bg-ops-qa-terraform-state",
+						"region":          "us-east-1",
+					},
+				},
+			},
+			"target_scopes": []any{
+				map[string]any{
+					"target_scope_id":  "ops-qa-aws",
+					"provider":         "aws",
+					"deployment_mode":  "account_local",
+					"allowed_regions":  []any{"us-east-1"},
+					"allowed_backends": []any{"s3"},
+				},
+			},
+		},
+	}
+	var stdin bytes.Buffer
+	if err := json.NewEncoder(&stdin).Encode(request); err != nil {
+		t.Fatalf("json.Encode(request) error = %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"--sdk-stdio"}, &stdin, &stdout, &stderr); err != nil {
+		t.Fatalf("run(--sdk-stdio live missing lineage) error = %v, want nil with partial warning", err)
+	}
+	var result sdk.Result
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("json.Unmarshal(result) error = %v", err)
+	}
+	if result.State != sdk.ResultPartial {
+		t.Fatalf("State = %q, want partial", result.State)
+	}
+	if len(result.Facts) != 1 || result.Facts[0].Kind != collector.FactKindStateWarning {
+		t.Fatalf("facts = %+v, want 1 warning fact and 0 snapshots", result.Facts)
+	}
+	if result.Facts[0].Payload["warning_kind"] != collector.WarningKindMissingIdentity {
+		t.Fatalf("warning_kind = %#v, want %q", result.Facts[0].Payload["warning_kind"], collector.WarningKindMissingIdentity)
+	}
+	if !strings.Contains(stderr.String(), "collector warning: ") || !strings.Contains(stderr.String(), `"warning_kind":"state_missing_identity"`) {
+		t.Fatalf("stderr missing structured warning line: %q", stderr.String())
+	}
+	_ = stderrHealth(t, stderr.String())
+}
