@@ -145,6 +145,7 @@ func (p *stateParser) classifyAttributes(
 	resourceType string,
 	address string,
 	input []attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
 ) (map[string]any, []sdk.Redaction, error) {
 	attributes := make(map[string]any, len(input))
 	var factRedactions []sdk.Redaction
@@ -152,7 +153,7 @@ func (p *stateParser) classifyAttributes(
 		if attribute.TagMap {
 			continue
 		}
-		if err := p.classifyAttribute(attributes, &factRedactions, resourceType, address, attribute); err != nil {
+		if err := p.classifyAttribute(attributes, &factRedactions, resourceType, address, attribute, sensitiveAttrs); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -168,6 +169,7 @@ func (p *stateParser) classifyAttribute(
 	resourceType string,
 	address string,
 	attribute attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
 ) error {
 	source := "resources." + address + ".attributes." + attribute.Key
 	kind := FieldComposite
@@ -177,6 +179,13 @@ func (p *stateParser) classifyAttribute(
 
 	var decision RedactionDecision
 	switch {
+	case sensitiveAttrs.IsSensitive(attribute.Key):
+		decision = RedactionDecision{
+			Action:         ActionDrop,
+			Reason:         ReasonKnownSensitiveKey,
+			Source:         source,
+			RuleSetVersion: p.options.RedactionRules.Version(),
+		}
 	case attribute.Preclassified:
 		decision = attribute.PreclassifiedDecision
 	case p.isAlwaysSensitiveStateAttribute(resourceType, attribute.Key):
@@ -209,8 +218,28 @@ func (p *stateParser) classifyAttribute(
 	case ActionPreserve:
 		if attribute.Scalar || attribute.Value == nil {
 			attributes[attribute.Key] = attribute.Value
+		} else if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
+			if pruned, keep := p.pruneAllowlistedComposite(
+				filter,
+				resourceType,
+				attribute.Value,
+				attribute.Key,
+				source,
+				"attributes."+attribute.Key,
+				sensitiveAttrs,
+				factRedactions,
+			); keep {
+				attributes[attribute.Key] = pruned
+			}
 		} else {
-			attributes[attribute.Key] = p.applyLeafClassification(attribute.Value, source, "attributes."+attribute.Key, factRedactions)
+			attributes[attribute.Key] = p.applyLeafClassification(
+				attribute.Value,
+				attribute.Key,
+				source,
+				"attributes."+attribute.Key,
+				sensitiveAttrs,
+				factRedactions,
+			)
 		}
 	case ActionRedact:
 		p.recordRedaction(decision.Reason)
@@ -245,8 +274,10 @@ func (p *stateParser) classifyAttribute(
 
 func (p *stateParser) applyLeafClassification(
 	value any,
+	dotPath string,
 	sourcePath string,
 	attrPath string,
+	sensitiveAttrs sensitiveAttributeSet,
 	factRedactions *[]sdk.Redaction,
 ) any {
 	switch typed := value.(type) {
@@ -258,8 +289,9 @@ func (p *stateParser) applyLeafClassification(
 		sort.Strings(keys)
 		for _, key := range keys {
 			child := typed[key]
+			childDotPath := dotPath + "." + key
 			childAttrPath := attrPath + "." + key
-			if sdk.IsSensitiveKeyName(key) {
+			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) {
 				p.recordRedaction(ReasonKnownSensitiveKey)
 				*factRedactions = append(*factRedactions, sdk.Redaction{
 					Field:  childAttrPath,
@@ -268,36 +300,19 @@ func (p *stateParser) applyLeafClassification(
 				delete(typed, key)
 				continue
 			}
-			typed[key] = p.applyLeafClassification(child, sourcePath+"."+key, childAttrPath, factRedactions)
+			typed[key] = p.applyLeafClassification(child, childDotPath, sourcePath+"."+key, childAttrPath, sensitiveAttrs, factRedactions)
 		}
 		return typed
 	case []any:
 		for index, child := range typed {
-			typed[index] = p.applyLeafClassification(child, sourcePath, attrPath, factRedactions)
+			typed[index] = p.applyLeafClassification(child, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
 		}
 		return typed
 	case nil:
 		return nil
 	default:
-		decision := p.options.RedactionRules.Classify(sourcePath, SchemaKnown, FieldScalar)
-		switch decision.Action {
-		case ActionRedact:
-			p.recordRedaction(decision.Reason)
-			*factRedactions = append(*factRedactions, sdk.Redaction{
-				Field:  attrPath,
-				Reason: decision.Reason,
-			})
-			return redactionMap(RedactScalar(typed, decision.Reason, decision.Source, p.options.RedactionKey))
-		case ActionDrop:
-			p.recordRedaction(decision.Reason)
-			*factRedactions = append(*factRedactions, sdk.Redaction{
-				Field:  attrPath,
-				Reason: decision.Reason,
-			})
-			return nil
-		default:
-			return typed
-		}
+		classified, _ := p.classifyLeafScalar(typed, sourcePath, attrPath, factRedactions)
+		return classified
 	}
 }
 

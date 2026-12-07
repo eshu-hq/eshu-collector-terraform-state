@@ -225,11 +225,23 @@ func instanceIndexHash(value any) string {
 	})
 }
 
+func schemaResourceTypeKey(resource resourceContext) string {
+	rt := strings.TrimSpace(resource.Type)
+	if rt == "" {
+		return ""
+	}
+	if strings.TrimSpace(resource.Mode) == "data" {
+		return "data." + rt
+	}
+	return rt
+}
+
 func isIdentityJoinKey(resourceType string, attributeKey string) bool {
 	if _, ok := identityJoinKeys[attributeKey]; ok {
 		return true
 	}
-	if strings.HasPrefix(strings.TrimSpace(resourceType), "aws_ecs_") {
+	normalizedType := strings.TrimPrefix(strings.TrimSpace(resourceType), "data.")
+	if strings.HasPrefix(normalizedType, "aws_ecs_") {
 		_, ok := ecsIdentityJoinKeys[attributeKey]
 		return ok
 	}
@@ -237,7 +249,7 @@ func isIdentityJoinKey(resourceType string, attributeKey string) bool {
 }
 
 func providerFromResourceType(resourceType string) string {
-	resourceType = strings.TrimSpace(resourceType)
+	resourceType = strings.TrimPrefix(strings.TrimSpace(resourceType), "data.")
 	provider, _, found := strings.Cut(resourceType, "_")
 	if !found || provider == "" {
 		return ""

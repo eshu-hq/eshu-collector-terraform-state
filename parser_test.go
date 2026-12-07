@@ -245,17 +245,29 @@ func TestIdentityJoinKeyAndECSClusterExemptions(t *testing.T) {
 	assertHostAccepts(t, res)
 
 	byType := map[string]map[string]any{}
-	var ecsAnchors any
-	for _, fact := range res.Facts {
+	var ecsFact *sdk.Fact
+	for i := range res.Facts {
+		fact := &res.Facts[i]
 		if fact.Kind == FactKindStateResource {
 			byType[fact.Payload["type"].(string)] = fact.Payload["attributes"].(map[string]any)
 			if fact.Payload["type"] == "aws_ecs_service" {
-				ecsAnchors = fact.Payload["correlation_anchors"]
+				ecsFact = fact
 			}
 		}
 	}
-	if ecsAnchors != nil {
-		t.Fatalf("correlation_anchors = %#v, want omitted for uncovered resource type", ecsAnchors)
+	if ecsFact == nil {
+		t.Fatal("missing aws_ecs_service resource fact")
+	}
+	ecsAnchors := anchorKindsOf(ecsFact)
+	for _, wantKind := range []string{"arn", "id", "name"} {
+		if ecsAnchors[wantKind] == "" {
+			t.Fatalf("aws_ecs_service correlation_anchors missing %q: %v", wantKind, ecsAnchors)
+		}
+	}
+	for _, hiddenKind := range []string{"account_id", "region"} {
+		if ecsAnchors[hiddenKind] != "" {
+			t.Fatalf("aws_ecs_service correlation_anchors unexpectedly included uncovered %q: %v", hiddenKind, ecsAnchors)
+		}
 	}
 
 	ecsAttrs := byType["aws_ecs_service"]
@@ -288,7 +300,8 @@ func TestIdentityJoinKeyAndECSClusterExemptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse(override) error = %v", err)
 	}
-	for _, fact := range override.Facts {
+	for i := range override.Facts {
+		fact := &override.Facts[i]
 		if fact.Kind == FactKindStateResource && fact.Payload["type"] == "aws_ecs_service" {
 			attrs := fact.Payload["attributes"].(map[string]any)
 			if !IsRedactedValue(attrs["arn"]) || !IsRedactedValue(attrs["cluster"]) {
@@ -296,6 +309,13 @@ func TestIdentityJoinKeyAndECSClusterExemptions(t *testing.T) {
 			}
 			if attrs["id"] != "ecs-api" {
 				t.Fatalf("unlisted join key id redacted unexpectedly: %#v", attrs["id"])
+			}
+			overrideAnchors := anchorKindsOf(fact)
+			if overrideAnchors["arn"] != "" {
+				t.Fatalf("operator sensitive key arn still emitted correlation anchor: %v", overrideAnchors)
+			}
+			if overrideAnchors["id"] == "" || overrideAnchors["name"] == "" {
+				t.Fatalf("non-sensitive id/name anchors missing after override: %v", overrideAnchors)
 			}
 		}
 	}

@@ -124,6 +124,8 @@ func (p *stateParser) readInstances(resource resourceContext) error {
 func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) error {
 	instance := instanceContext{}
 	attributes := []attributeValue{}
+	var sensitiveAttrs sensitiveAttributeSet
+	schemaType := schemaResourceTypeKey(resource)
 	if err := readOpeningDelim(p.decoder, '{', "terraform state resource instance"); err != nil {
 		return err
 	}
@@ -156,11 +158,17 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 			}
 			instance.Deposed = strings.TrimSpace(deposed)
 		case "attributes":
-			readAttributes, err := p.readAttributeValues(strings.TrimSpace(resource.Type))
+			readAttributes, err := p.readAttributeValues(schemaType)
 			if err != nil {
 				return err
 			}
 			attributes = readAttributes
+		case "sensitive_attributes":
+			parsedSensitive, err := readSensitiveAttributes(p.decoder)
+			if err != nil {
+				return err
+			}
+			sensitiveAttrs = parsedSensitive
 		default:
 			if err := skipValue(p.decoder); err != nil {
 				return err
@@ -171,15 +179,14 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 		return fmt.Errorf("close terraform state resource instance: %w", err)
 	}
 	address := resourceAddress(resource, instance, instanceIndex)
-	if err := p.emitTagObservations(address, attributes); err != nil {
+	if err := p.emitTagObservations(address, attributes, sensitiveAttrs); err != nil {
 		return err
 	}
 	if err := p.emitAppliedIncidentRoutingEvidence(resource, address, attributes); err != nil {
 		return err
 	}
-	resourceType := strings.TrimSpace(resource.Type)
-	p.recordUncoveredResourceType(resourceType)
-	classifiedAttributes, factRedactions, err := p.classifyAttributes(resourceType, address, attributes)
+	p.recordUncoveredResourceType(schemaType)
+	classifiedAttributes, factRedactions, err := p.classifyAttributes(schemaType, address, attributes, sensitiveAttrs)
 	if err != nil {
 		return err
 	}
@@ -188,7 +195,7 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 		instance,
 		instanceIndex,
 		classifiedAttributes,
-		p.correlationAnchors(resourceType, address, attributes),
+		p.correlationAnchors(schemaType, address, attributes, sensitiveAttrs),
 		factRedactions,
 	)
 }
