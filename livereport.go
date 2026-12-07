@@ -110,6 +110,7 @@ func emptyDiscoverySnapshotResult(claim sdk.Claim, observedAt time.Time, limits 
 		"format_version":    "",
 		"terraform_version": "",
 		"source_size_bytes": int64(0),
+		"empty_discovery":   true,
 	}
 	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
 		return factschema.EncodeTerraformStateSnapshot(tfstatev1.Snapshot{
@@ -255,7 +256,36 @@ func collectLiveCandidate(
 		SourceWarnings: opts.SourceWarnings,
 		Limits:         limits,
 	}
-	return Collect(claim, bytes.NewReader(object.Body), candidateOpts)
+	result, err := Collect(claim, bytes.NewReader(object.Body), candidateOpts)
+	if err != nil {
+		if errors.Is(err, ErrStateMissingIdentity) {
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindMissingIdentity, ReasonMissingLineage)
+		}
+		return sdk.Result{}, err
+	}
+	return result, nil
+}
+
+// MissingIdentityPartialResult builds a ResultPartial carrying a classified
+// blocking terraform_state_warning for a state document that lacks a non-blank
+// lineage, without emitting an empty-identity snapshot fact.
+func MissingIdentityPartialResult(claim sdk.Claim, opts CollectOptions) (sdk.Result, error) {
+	observedAt := opts.ObservedAt.UTC()
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+	limits := resolveLimits(opts.Limits)
+	if !claim.Deadline.IsZero() && observedAt.After(claim.Deadline) {
+		return terminalResult(claim, observedAt, "claim-deadline-exceeded"), nil
+	}
+	return liveWarningPartialResult(
+		claim,
+		resolveCollectStateKey(opts),
+		observedAt,
+		limits,
+		WarningKindMissingIdentity,
+		ReasonMissingLineage,
+	)
 }
 
 func liveWarningPartialResult(

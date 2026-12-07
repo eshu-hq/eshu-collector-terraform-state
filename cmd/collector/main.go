@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -109,6 +110,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 	} else if digest != "" {
 		monitor.ObserveSuccess(digest, time.Now().UTC())
 	}
+	logMissingIdentityWarnings(stderr, result)
 	health, resource := monitor.Snapshot()
 	logHealth(stderr, health, resource)
 	encoder := json.NewEncoder(stdout)
@@ -132,6 +134,28 @@ func firstLine(message string) string {
 		return message[:i]
 	}
 	return message
+}
+
+func logMissingIdentityWarnings(stderr io.Writer, result sdk.Result) {
+	for _, fact := range result.Facts {
+		if fact.Kind != collector.FactKindStateWarning {
+			continue
+		}
+		if fact.Payload["warning_kind"] != collector.WarningKindMissingIdentity {
+			continue
+		}
+		line, err := json.Marshal(map[string]any{
+			"warning_kind":  fact.Payload["warning_kind"],
+			"reason":        fact.Payload["reason"],
+			"severity":      fact.Payload["severity"],
+			"actionability": fact.Payload["actionability"],
+			"source":        fact.Payload["source"],
+		})
+		if err != nil {
+			continue
+		}
+		_, _ = fmt.Fprintf(stderr, "collector warning: %s\n", line)
+	}
 }
 
 func logHealth(stderr io.Writer, health collector.Health, resource collector.ResourceUse) {
@@ -159,14 +183,20 @@ func collectLocalFlags(inputPath, sourceURI, previousDigest string, limits colle
 		return sdk.Result{}, err
 	}
 	defer func() { _ = file.Close() }()
-	return collector.Collect(demoClaim(), file, collector.CollectOptions{
+	claim := demoClaim()
+	opts := collector.CollectOptions{
 		ObservedAt:     time.Now().UTC(),
 		SourceURI:      sourceURI,
 		PreviousDigest: previousDigest,
 		BackendKind:    collector.BackendLocal,
 		Locator:        inputPath,
 		Limits:         limits,
-	})
+	}
+	result, err := collector.Collect(claim, file, opts)
+	if errors.Is(err, collector.ErrStateMissingIdentity) {
+		return collector.MissingIdentityPartialResult(claim, opts)
+	}
+	return result, err
 }
 
 // collectWithTimeout bounds one local-flags claim's wall time: a
@@ -325,14 +355,19 @@ func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
 		return sdk.Result{}, err
 	}
 	defer func() { _ = file.Close() }()
-	return collector.Collect(plan.claim, file, collector.CollectOptions{
+	opts := collector.CollectOptions{
 		ObservedAt:     time.Now().UTC(),
 		SourceURI:      plan.sourceURI,
 		PreviousDigest: plan.previousDigest,
 		BackendKind:    collector.BackendLocal,
 		Locator:        plan.inputPath,
 		Limits:         plan.limits,
-	})
+	}
+	result, err := collector.Collect(plan.claim, file, opts)
+	if errors.Is(err, collector.ErrStateMissingIdentity) {
+		return collector.MissingIdentityPartialResult(plan.claim, opts)
+	}
+	return result, err
 }
 
 func demoClaim() sdk.Claim {

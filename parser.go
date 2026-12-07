@@ -271,7 +271,7 @@ func (p *stateParser) validateSnapshotIdentity() error {
 		return fmt.Errorf("terraform state serial must not be negative")
 	}
 	if strings.TrimSpace(p.snapshot.Lineage) == "" {
-		return fmt.Errorf("terraform state lineage must not be blank")
+		return ErrStateMissingIdentity
 	}
 	if p.options.ExpectIdentity {
 		if p.snapshot.Lineage != p.options.ExpectedLineage {
