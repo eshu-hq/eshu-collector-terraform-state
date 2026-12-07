@@ -5,7 +5,9 @@ package collector
 
 import (
 	"sort"
+	"strings"
 
+	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/factschema/identity"
 )
 
@@ -17,14 +19,22 @@ var correlationAnchorFields = map[string]string{
 	"region":     "region",
 }
 
-func (p *stateParser) correlationAnchors(resourceType string, resourceAddress string, attributes []attributeValue) []any {
+func (p *stateParser) correlationAnchors(
+	resourceType string,
+	resourceAddress string,
+	attributes []attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
+) []any {
+	if isSecretBearingResourceType(resourceType) || sensitiveAttrs.allSensitive {
+		return nil
+	}
 	anchors := []any{}
 	for _, attribute := range attributes {
-		if !attribute.Scalar {
+		if !attribute.Scalar || !isNonEmptyAnchorValue(attribute.Value) {
 			continue
 		}
 		anchorKind, ok := correlationAnchorFields[attribute.Key]
-		if !ok || p.redactsAnchor(resourceType, resourceAddress, attribute.Key) {
+		if !ok || p.redactsAnchor(resourceType, resourceAddress, attribute.Key, sensitiveAttrs) {
 			continue
 		}
 		anchors = append(anchors, map[string]any{
@@ -40,12 +50,49 @@ func (p *stateParser) correlationAnchors(resourceType string, resourceAddress st
 	return anchors
 }
 
-// redactsAnchor preserves the fail-closed contract: uncovered provider types emit
-// no hashed correlation anchors unless their attribute is covered by SchemaResolver.
-func (p *stateParser) redactsAnchor(resourceType string, resourceAddress string, attributeKey string) bool {
+// redactsAnchor preserves the fail-closed contract: secret-bearing resource
+// types, state-marked sensitive_attributes, schema-marked sensitive attributes,
+// and rule-redacted keys never emit hashed correlation anchors, while preserved
+// allowlisted and identity-join anchor keys (arn, id, name, plus schema-covered
+// account_id and region) emit anchors consistently with attribute classification.
+func (p *stateParser) redactsAnchor(
+	resourceType string,
+	resourceAddress string,
+	attributeKey string,
+	sensitiveAttrs sensitiveAttributeSet,
+) bool {
+	if isSecretBearingResourceType(resourceType) ||
+		sensitiveAttrs.IsSensitive(attributeKey) ||
+		p.isAlwaysSensitiveStateAttribute(resourceType, attributeKey) ||
+		sdk.IsSensitiveKeyName(attributeKey) {
+		return true
+	}
 	source := "resources." + resourceAddress + ".attributes." + attributeKey
-	decision := p.options.RedactionRules.Classify(source, p.schemaTrust(resourceType, attributeKey), FieldScalar)
+	trust := p.classificationSchemaTrust(resourceType, attributeKey, true, true)
+	decision := p.options.RedactionRules.Classify(source, trust, FieldScalar)
 	return decision.Action != ActionPreserve
+}
+
+func isSecretBearingResourceType(resourceType string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(resourceType), "data.")
+	if trimmed == "" {
+		return false
+	}
+	if sdk.IsSensitiveKeyName(trimmed) {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "private_key") || strings.Contains(lower, "ciphertext")
+}
+
+func isNonEmptyAnchorValue(value any) bool {
+	if value == nil {
+		return false
+	}
+	if s, ok := value.(string); ok {
+		return strings.TrimSpace(s) != ""
+	}
+	return true
 }
 
 func correlationAnchorHash(anchorKind string, value any) string {

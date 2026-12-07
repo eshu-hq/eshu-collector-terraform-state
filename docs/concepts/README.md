@@ -42,19 +42,34 @@ collection in Eshu core owns that kind. It also doesn't emit
 owns.
 
 State files can hold secrets, so treat the input with care.
-Schema-covered non-sensitive attributes (from the built-in drift
-allowlist, `aws_lambda_function` runtime drift keys, and any
-configured `ESHU_TERRAFORM_SCHEMA_DIR` provider schemas) plus scalar
-identity join keys (`arn`, `id`, `name`, `self_link`, and `cluster` on
-`aws_ecs_*` resources) are preserved. Unknown-schema scalar attributes
-fail closed as HMAC-SHA256 redaction markers; composite attributes
-(objects and arrays) are walked and preserved only when schema-covered
-and non-sensitive per the redaction rule set, while uncovered or
-sensitive composites are dropped with warnings. Sensitive-named keys
-and hard-sensitive attributes (such as `aws_iam_policy.policy`,
-`aws_ssm_parameter.value`, `aws_lambda_function.environment`, and
-PagerDuty secrets) are omitted from payloads and recorded in
-`redactions`.
+Schema resolution is mode-scoped: data sources resolve under
+`"data." + type` (`mode == "data"`), keeping managed and data schemas
+isolated. When no operator schema bundle covers a resource type, types
+covered by the built-in drift allowlist (plus `aws_lambda_function`
+runtime drift keys) emit only explicit allowlisted leaf dot-paths and
+scalar identity join keys (`arn`, `id`, `name`, `self_link`, and
+`cluster` on `aws_ecs_*` resources): unlisted scalar attributes fail
+closed as HMAC-SHA256 redaction markers, and composite blocks (objects
+and arrays) are pruned to allowlisted leaves while recording redactions
+for any sensitive fields inside kept or dropped subtrees. For types
+covered by neither the built-in allowlist nor an operator schema bundle,
+non-identity scalar attributes fail closed as HMAC-SHA256 redaction
+markers and composite blocks are dropped with warnings. When an operator
+configures `ESHU_TERRAFORM_SCHEMA_DIR` and a bundle defines a resource
+type, the bundle schema governs that type without built-in allowlist
+leaf pruning (allowlist composite prefixes absent from the bundle are
+not merged), preserving non-sensitive schema-covered attributes while
+dropping uncovered or sensitive composites with warnings. Instance
+`sensitive_attributes` entries — including the root `[]` and malformed
+fail-closed forms — are enforced across resource `attributes`, tag
+observations (suppressing only the named tag key when a string-keyed
+map-member index is given, and the whole tag map on direct or root
+sensitivity), `correlation_anchors`, and co-emitted incident-routing
+facts. Sensitive-named keys and hard-sensitive attributes (such as
+`aws_iam_policy.policy`, `aws_ssm_parameter.value`,
+`aws_lambda_function.environment`, `aws_launch_template.user_data`,
+`terraform_remote_state.outputs`, and PagerDuty secrets) are always
+omitted from payloads and recorded in `redactions`.
 
 ## Boundaries: what this never does
 

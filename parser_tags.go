@@ -78,12 +78,20 @@ func tagMapShape(delim json.Delim) string {
 	}
 }
 
-func (p *stateParser) emitTagObservations(resourceAddress string, attributes []attributeValue) error {
+func (p *stateParser) emitTagObservations(
+	resourceAddress string,
+	attributes []attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
+) error {
 	for _, attribute := range attributes {
 		if err := p.checkContext(); err != nil {
 			return err
 		}
 		if !attribute.TagMap {
+			continue
+		}
+		if sensitiveAttrs.IsDirectOrRootSensitive(attribute.Key) {
+			p.recordRedaction(ReasonKnownSensitiveKey)
 			continue
 		}
 		if attribute.InvalidTagMap {
@@ -106,6 +114,10 @@ func (p *stateParser) emitTagObservations(resourceAddress string, attributes []a
 		for _, tag := range tags {
 			if err := p.checkContext(); err != nil {
 				return err
+			}
+			if sensitiveAttrs.IsMapMemberSensitive(attribute.Key, tag.Key) {
+				p.recordRedaction(ReasonKnownSensitiveKey)
+				continue
 			}
 			if err := p.emitTagObservation(resourceAddress, attribute.Key, tag); err != nil {
 				return err

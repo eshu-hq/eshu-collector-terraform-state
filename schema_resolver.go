@@ -52,15 +52,31 @@ type SchemaSensitiveAttributeReporter interface {
 	IsSensitiveAttribute(resourceType string, attributeKey string) bool
 }
 
+// SchemaAttributePathFilter restricts composite attribute emission to explicit
+// allowlisted leaf dot-paths when a resource type is covered only by the drift
+// allowlist rather than a full provider schema bundle.
+type SchemaAttributePathFilter interface {
+	HasAllowedPaths(resourceType string) bool
+	IsAllowedLeafPath(resourceType string, dotPath string) bool
+	IsAllowedPathPrefix(resourceType string, dotPath string) bool
+}
+
 // driftAttributeDenyTypes excludes resource types from allowlisted attribute
 // emission even when the contracts allowlist covers them.
 var driftAttributeDenyTypes = map[string]bool{
 	"aws_iam_policy": true,
 }
 
+func isDeniedDriftResourceType(resourceType string) bool {
+	trimmed := strings.TrimSpace(resourceType)
+	return driftAttributeDenyTypes[trimmed] || driftAttributeDenyTypes[strings.TrimPrefix(trimmed, "data.")]
+}
+
 type schemaResolver struct {
 	stateAttributes     map[string]map[string]struct{}
 	sensitiveAttributes map[string]map[string]struct{}
+	allowedLeafPaths    map[string]map[string]struct{}
+	allowedPathPrefixes map[string]map[string]struct{}
 }
 
 // NewDriftAllowlistSchemaResolver returns a read-only ProviderSchemaResolver
@@ -68,10 +84,16 @@ type schemaResolver struct {
 // the runtime compute drift keys, excluding hard-sensitive deny types.
 func NewDriftAllowlistSchemaResolver() ProviderSchemaResolver {
 	attrs := map[string]map[string]struct{}{}
-	addAttr := func(resourceType, attrKey string) {
+	leafPaths := map[string]map[string]struct{}{}
+	pathPrefixes := map[string]map[string]struct{}{}
+	addPath := func(resourceType, dotPath string) {
 		resourceType = strings.TrimSpace(resourceType)
-		attrKey = strings.TrimSpace(attrKey)
-		if resourceType == "" || attrKey == "" || driftAttributeDenyTypes[resourceType] {
+		dotPath = strings.TrimSpace(dotPath)
+		if resourceType == "" || dotPath == "" || isDeniedDriftResourceType(resourceType) {
+			return
+		}
+		head, _, _ := strings.Cut(dotPath, ".")
+		if head == "" {
 			return
 		}
 		set, ok := attrs[resourceType]
@@ -79,21 +101,45 @@ func NewDriftAllowlistSchemaResolver() ProviderSchemaResolver {
 			set = map[string]struct{}{}
 			attrs[resourceType] = set
 		}
-		set[attrKey] = struct{}{}
+		set[head] = struct{}{}
+
+		leaves, ok := leafPaths[resourceType]
+		if !ok {
+			leaves = map[string]struct{}{}
+			leafPaths[resourceType] = leaves
+		}
+		leaves[dotPath] = struct{}{}
+
+		for rest := dotPath; ; {
+			idx := strings.LastIndexByte(rest, '.')
+			if idx < 0 {
+				break
+			}
+			rest = rest[:idx]
+			prefixes, ok := pathPrefixes[resourceType]
+			if !ok {
+				prefixes = map[string]struct{}{}
+				pathPrefixes[resourceType] = prefixes
+			}
+			prefixes[rest] = struct{}{}
+		}
 	}
 	for _, resourceType := range tfstatev1.DriftAllowlistResourceTypes() {
-		if driftAttributeDenyTypes[resourceType] {
+		if isDeniedDriftResourceType(resourceType) {
 			continue
 		}
 		for _, path := range tfstatev1.DriftAllowlistFor(resourceType) {
-			head, _, _ := strings.Cut(path, ".")
-			addAttr(resourceType, head)
+			addPath(resourceType, path)
 		}
 	}
 	for _, key := range []string{"image_uri", "version", "package_type"} {
-		addAttr("aws_lambda_function", key)
+		addPath("aws_lambda_function", key)
 	}
-	return &schemaResolver{stateAttributes: attrs}
+	return &schemaResolver{
+		stateAttributes:     attrs,
+		allowedLeafPaths:    leafPaths,
+		allowedPathPrefixes: pathPrefixes,
+	}
 }
 
 func (r *schemaResolver) HasAttribute(resourceType string, attributeKey string) bool {
@@ -131,6 +177,38 @@ func (r *schemaResolver) HasResourceType(resourceType string) bool {
 	return ok
 }
 
+func (r *schemaResolver) HasAllowedPaths(resourceType string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := r.allowedLeafPaths[strings.TrimSpace(resourceType)]
+	return ok
+}
+
+func (r *schemaResolver) IsAllowedLeafPath(resourceType string, dotPath string) bool {
+	if r == nil {
+		return false
+	}
+	leaves, ok := r.allowedLeafPaths[strings.TrimSpace(resourceType)]
+	if !ok {
+		return false
+	}
+	_, ok = leaves[strings.TrimSpace(dotPath)]
+	return ok
+}
+
+func (r *schemaResolver) IsAllowedPathPrefix(resourceType string, dotPath string) bool {
+	if r == nil {
+		return false
+	}
+	prefixes, ok := r.allowedPathPrefixes[strings.TrimSpace(resourceType)]
+	if !ok {
+		return false
+	}
+	_, ok = prefixes[strings.TrimSpace(dotPath)]
+	return ok
+}
+
 func (r *schemaResolver) CoveredResourceTypes() []string {
 	if r == nil {
 		return nil
@@ -163,15 +241,40 @@ func defaultSchemaResolver() (ProviderSchemaResolver, error) {
 		if !ok {
 			set = map[string]struct{}{}
 			loaded.stateAttributes[resourceType] = set
+			copyPathSet(base.allowedLeafPaths, &loaded.allowedLeafPaths, resourceType)
+			copyPathSet(base.allowedPathPrefixes, &loaded.allowedPathPrefixes, resourceType)
 		}
 		for k := range keys {
 			if loaded.IsSensitiveAttribute(resourceType, k) {
 				continue
 			}
+			// Never merge drift-allowlist composite prefix keys into a
+			// resource type defined by ESHU_TERRAFORM_SCHEMA_DIR without
+			// allowlist leaf path filtering.
+			if ok {
+				if _, inLoaded := set[k]; !inLoaded && base.IsAllowedPathPrefix(resourceType, k) {
+					continue
+				}
+			}
 			set[k] = struct{}{}
 		}
 	}
 	return loaded, nil
+}
+
+func copyPathSet(src map[string]map[string]struct{}, dst *map[string]map[string]struct{}, resourceType string) {
+	paths, ok := src[resourceType]
+	if !ok {
+		return
+	}
+	if *dst == nil {
+		*dst = map[string]map[string]struct{}{}
+	}
+	copied := make(map[string]struct{}, len(paths))
+	for p := range paths {
+		copied[p] = struct{}{}
+	}
+	(*dst)[resourceType] = copied
 }
 
 type providerSchemaBundle struct {
@@ -264,13 +367,13 @@ func loadSchemaBundleFile(dst *schemaResolver, root *os.Root, relPath string) er
 		return fmt.Errorf("decode terraform schema %q: missing provider_schemas", relPath)
 	}
 	for _, provider := range bundle.ProviderSchemas {
-		mergeSchemaEntries(dst, provider.ResourceSchemas)
-		mergeSchemaEntries(dst, provider.DataSourceSchemas)
+		mergeSchemaEntries(dst, provider.ResourceSchemas, "")
+		mergeSchemaEntries(dst, provider.DataSourceSchemas, "data.")
 	}
 	return nil
 }
 
-func mergeSchemaEntries(dst *schemaResolver, entries map[string]schemaVersionEntry) {
+func mergeSchemaEntries(dst *schemaResolver, entries map[string]schemaVersionEntry, keyPrefix string) {
 	markSensitive := func(resourceType, attrKey string) {
 		if dst.sensitiveAttributes == nil {
 			dst.sensitiveAttributes = map[string]map[string]struct{}{}
@@ -288,7 +391,13 @@ func mergeSchemaEntries(dst *schemaResolver, entries map[string]schemaVersionEnt
 
 	for resourceType, schema := range entries {
 		resourceType = strings.TrimSpace(resourceType)
-		if resourceType == "" || driftAttributeDenyTypes[resourceType] {
+		if resourceType == "" {
+			continue
+		}
+		if keyPrefix != "" && !strings.HasPrefix(resourceType, keyPrefix) {
+			resourceType = keyPrefix + resourceType
+		}
+		if isDeniedDriftResourceType(resourceType) {
 			continue
 		}
 		set, ok := dst.stateAttributes[resourceType]

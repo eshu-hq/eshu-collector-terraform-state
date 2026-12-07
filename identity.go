@@ -225,11 +225,23 @@ func instanceIndexHash(value any) string {
 	})
 }
 
+func schemaResourceTypeKey(resource resourceContext) string {
+	rt := strings.TrimSpace(resource.Type)
+	if rt == "" {
+		return ""
+	}
+	if strings.TrimSpace(resource.Mode) == "data" {
+		return "data." + rt
+	}
+	return rt
+}
+
 func isIdentityJoinKey(resourceType string, attributeKey string) bool {
 	if _, ok := identityJoinKeys[attributeKey]; ok {
 		return true
 	}
-	if strings.HasPrefix(strings.TrimSpace(resourceType), "aws_ecs_") {
+	normalizedType := strings.TrimPrefix(strings.TrimSpace(resourceType), "data.")
+	if strings.HasPrefix(normalizedType, "aws_ecs_") {
 		_, ok := ecsIdentityJoinKeys[attributeKey]
 		return ok
 	}
@@ -237,7 +249,7 @@ func isIdentityJoinKey(resourceType string, attributeKey string) bool {
 }
 
 func providerFromResourceType(resourceType string) string {
-	resourceType = strings.TrimSpace(resourceType)
+	resourceType = strings.TrimPrefix(strings.TrimSpace(resourceType), "data.")
 	provider, _, found := strings.Cut(resourceType, "_")
 	if !found || provider == "" {
 		return ""
@@ -245,8 +257,15 @@ func providerFromResourceType(resourceType string) string {
 	return provider
 }
 
-func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKey string, scalar bool) SchemaTrust {
+func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKey string, scalar bool, nonNil bool) SchemaTrust {
 	trust := p.schemaTrust(resourceType, attributeKey)
+	if trust == SchemaKnown && scalar && nonNil {
+		if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
+			if !filter.IsAllowedLeafPath(resourceType, attributeKey) {
+				trust = SchemaUnknown
+			}
+		}
+	}
 	if trust == SchemaKnown {
 		return trust
 	}
