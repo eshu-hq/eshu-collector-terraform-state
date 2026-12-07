@@ -6,10 +6,7 @@ package collector
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
-
-	sdk "github.com/eshu-hq/eshu-sdk/collector"
 )
 
 // sensitiveAttributeSet tracks dot-paths explicitly marked sensitive by a
@@ -17,6 +14,8 @@ import (
 type sensitiveAttributeSet struct {
 	allSensitive bool
 	paths        map[string]struct{}
+	directPaths  map[string]struct{}
+	memberPaths  map[string]map[string]struct{}
 }
 
 func (s *sensitiveAttributeSet) addPath(dotPath string) {
@@ -29,6 +28,33 @@ func (s *sensitiveAttributeSet) addPath(dotPath string) {
 		s.paths = map[string]struct{}{}
 	}
 	s.paths[dotPath] = struct{}{}
+	if s.directPaths == nil {
+		s.directPaths = map[string]struct{}{}
+	}
+	s.directPaths[dotPath] = struct{}{}
+}
+
+func (s *sensitiveAttributeSet) addMapMemberPath(parent string, member string) {
+	parent = strings.TrimSpace(parent)
+	if parent == "" {
+		s.allSensitive = true
+		return
+	}
+	if s.paths == nil {
+		s.paths = map[string]struct{}{}
+	}
+	// Keep parent in paths so general attribute classification stays fail-closed
+	// on map(object(...)) and set(string) attributes.
+	s.paths[parent] = struct{}{}
+	if s.memberPaths == nil {
+		s.memberPaths = map[string]map[string]struct{}{}
+	}
+	members, ok := s.memberPaths[parent]
+	if !ok {
+		members = map[string]struct{}{}
+		s.memberPaths[parent] = members
+	}
+	members[member] = struct{}{}
 }
 
 // IsSensitive reports whether dotPath or any of its ancestor paths is marked
@@ -37,7 +63,40 @@ func (s sensitiveAttributeSet) IsSensitive(dotPath string) bool {
 	if s.allSensitive {
 		return true
 	}
-	if len(s.paths) == 0 {
+	return pathMatchesSet(s.paths, dotPath)
+}
+
+// IsDirectOrRootSensitive reports whether the whole instance is sensitive or
+// key (or an ancestor) was directly marked whole-sensitive rather than only via
+// a string-keyed map-member index.
+func (s sensitiveAttributeSet) IsDirectOrRootSensitive(key string) bool {
+	if s.allSensitive {
+		return true
+	}
+	return pathMatchesSet(s.directPaths, key)
+}
+
+// IsMapMemberSensitive reports whether member inside parent is marked sensitive
+// via whole-instance sensitivity, whole-parent sensitivity, a string-keyed map
+// member index, or an explicit direct dot-path.
+func (s sensitiveAttributeSet) IsMapMemberSensitive(parent string, member string) bool {
+	if s.IsDirectOrRootSensitive(parent) {
+		return true
+	}
+	parent = strings.TrimSpace(parent)
+	if parent == "" {
+		return false
+	}
+	if members, ok := s.memberPaths[parent]; ok {
+		if _, found := members[member]; found {
+			return true
+		}
+	}
+	return pathMatchesSet(s.directPaths, parent+"."+member)
+}
+
+func pathMatchesSet(set map[string]struct{}, dotPath string) bool {
+	if len(set) == 0 {
 		return false
 	}
 	dotPath = strings.TrimSpace(dotPath)
@@ -45,7 +104,7 @@ func (s sensitiveAttributeSet) IsSensitive(dotPath string) bool {
 		return false
 	}
 	for rest := dotPath; ; {
-		if _, ok := s.paths[rest]; ok {
+		if _, ok := set[rest]; ok {
 			return true
 		}
 		idx := strings.LastIndexByte(rest, '.')
@@ -97,14 +156,17 @@ func readSensitiveAttributes(decoder *json.Decoder) (sensitiveAttributeSet, erro
 				result.allSensitive = true
 				continue
 			}
-			path, all, err := readSensitiveAttributePath(decoder)
+			parsed, err := readSensitiveAttributePath(decoder)
 			if err != nil {
 				return sensitiveAttributeSet{}, err
 			}
-			if all {
+			switch {
+			case parsed.allSensitive:
 				result.allSensitive = true
-			} else {
-				result.addPath(path)
+			case parsed.hasMember:
+				result.addMapMemberPath(parsed.memberParent, parsed.memberKey)
+			default:
+				result.addPath(parsed.dotPath)
 			}
 		default:
 			result.allSensitive = true
@@ -116,22 +178,34 @@ func readSensitiveAttributes(decoder *json.Decoder) (sensitiveAttributeSet, erro
 	return result, nil
 }
 
-func readSensitiveAttributePath(decoder *json.Decoder) (string, bool, error) {
+type sensitiveParsedPath struct {
+	allSensitive bool
+	dotPath      string
+	memberParent string
+	memberKey    string
+	hasMember    bool
+}
+
+func readSensitiveAttributePath(decoder *json.Decoder) (sensitiveParsedPath, error) {
 	var segments []string
-	sawStep := false
+	stepCount := 0
 	truncated := false
+	hasMember := false
+	memberParent := ""
+	memberKey := ""
 
 	for decoder.More() {
-		sawStep = true
+		stepIdx := stepCount
+		stepCount++
 		stepToken, err := decoder.Token()
 		if err != nil {
-			return "", false, fmt.Errorf("read terraform state sensitive_attributes step: %w", err)
+			return sensitiveParsedPath{}, fmt.Errorf("read terraform state sensitive_attributes step: %w", err)
 		}
 		delim, isDelim := stepToken.(json.Delim)
 		if !isDelim || delim != '{' {
 			if isDelim {
 				if err := skipNested(decoder, delim); err != nil {
-					return "", false, fmt.Errorf("skip malformed terraform state sensitive_attributes step: %w", err)
+					return sensitiveParsedPath{}, fmt.Errorf("skip malformed terraform state sensitive_attributes step: %w", err)
 				}
 			}
 			truncated = true
@@ -139,7 +213,7 @@ func readSensitiveAttributePath(decoder *json.Decoder) (string, bool, error) {
 		}
 		step, err := readSensitivePathStep(decoder)
 		if err != nil {
-			return "", false, err
+			return sensitiveParsedPath{}, err
 		}
 		switch step.stepType {
 		case "get_attr":
@@ -152,7 +226,14 @@ func readSensitiveAttributePath(decoder *json.Decoder) (string, bool, error) {
 			// Only numeric (list/tuple) and composite (set-of-composites) index
 			// steps align with JSON arrays whose elements share dotPath; map,
 			// set(string), bool, and malformed index shapes truncate fail-closed.
+			// When step 1 is a valid string-keyed index on a top-level attribute,
+			// record the exact map member for per-tag granularity.
 			if !step.indexSkippable {
+				if !truncated && stepIdx == 1 && len(segments) == 1 && step.hasStringIndexKey {
+					hasMember = true
+					memberParent = segments[0]
+					memberKey = step.stringIndexKey
+				}
 				truncated = true
 			}
 		default:
@@ -160,18 +241,32 @@ func readSensitiveAttributePath(decoder *json.Decoder) (string, bool, error) {
 		}
 	}
 	if _, err := decoder.Token(); err != nil {
-		return "", false, fmt.Errorf("close terraform state sensitive_attributes path: %w", err)
+		return sensitiveParsedPath{}, fmt.Errorf("close terraform state sensitive_attributes path: %w", err)
 	}
-	if !sawStep || len(segments) == 0 {
-		return "", true, nil
+	if stepCount == 0 || len(segments) == 0 {
+		return sensitiveParsedPath{allSensitive: true}, nil
 	}
-	return strings.Join(segments, "."), false, nil
+	return sensitiveParsedPath{
+		dotPath:      strings.Join(segments, "."),
+		memberParent: memberParent,
+		memberKey:    memberKey,
+		hasMember:    hasMember,
+	}, nil
 }
 
 type sensitivePathStep struct {
-	stepType       string
-	attrName       string
-	indexSkippable bool
+	stepType          string
+	attrName          string
+	indexSkippable    bool
+	hasStringIndexKey bool
+	stringIndexKey    string
+}
+
+type sensitiveIndexInfo struct {
+	skippable    bool
+	isStringType bool
+	hasStringVal bool
+	stringVal    string
 }
 
 func readSensitivePathStep(decoder *json.Decoder) (sensitivePathStep, error) {
@@ -220,11 +315,15 @@ func readSensitiveStepValue(decoder *json.Decoder, step *sensitivePathStep) erro
 		return nil
 	case json.Delim:
 		if typed == '{' {
-			skippable, err := readSensitiveIndexValueSkippable(decoder)
+			info, err := readSensitiveIndexValue(decoder)
 			if err != nil {
 				return err
 			}
-			step.indexSkippable = skippable
+			step.indexSkippable = info.skippable
+			if info.isStringType && info.hasStringVal {
+				step.hasStringIndexKey = true
+				step.stringIndexKey = info.stringVal
+			}
 			return nil
 		}
 		step.indexSkippable = false
@@ -235,51 +334,93 @@ func readSensitiveStepValue(decoder *json.Decoder, step *sensitivePathStep) erro
 	}
 }
 
-func readSensitiveIndexValueSkippable(decoder *json.Decoder) (bool, error) {
-	skippable := false
+func readSensitiveIndexValue(decoder *json.Decoder) (sensitiveIndexInfo, error) {
+	var info sensitiveIndexInfo
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
-			return false, fmt.Errorf("read terraform state sensitive_attributes index key: %w", err)
+			return sensitiveIndexInfo{}, fmt.Errorf("read terraform state sensitive_attributes index key: %w", err)
 		}
 		key, isStr := keyToken.(string)
 		if !isStr {
-			return false, fmt.Errorf("terraform state sensitive_attributes index key must be a string")
+			return sensitiveIndexInfo{}, fmt.Errorf("terraform state sensitive_attributes index key must be a string")
 		}
-		if key != "type" {
-			if err := skipValue(decoder); err != nil {
-				return false, err
+		switch key {
+		case "type":
+			if err := readSensitiveIndexType(decoder, &info); err != nil {
+				return sensitiveIndexInfo{}, err
 			}
-			continue
-		}
-		typeToken, err := decoder.Token()
-		if err != nil {
-			return false, fmt.Errorf("read terraform state sensitive_attributes index type: %w", err)
-		}
-		switch typed := typeToken.(type) {
-		case string:
-			skippable = strings.TrimSpace(typed) == "number"
-		case json.Delim:
-			if typed == '[' {
-				composite, err := readCompositeCTYTypeArray(decoder)
-				if err != nil {
-					return false, err
-				}
-				skippable = composite
-			} else {
-				if err := skipNested(decoder, typed); err != nil {
-					return false, err
-				}
-				skippable = false
+		case "value":
+			if err := readSensitiveIndexRawValue(decoder, &info); err != nil {
+				return sensitiveIndexInfo{}, err
 			}
 		default:
-			skippable = false
+			if err := skipValue(decoder); err != nil {
+				return sensitiveIndexInfo{}, err
+			}
 		}
 	}
 	if _, err := decoder.Token(); err != nil {
-		return false, fmt.Errorf("close terraform state sensitive_attributes index value: %w", err)
+		return sensitiveIndexInfo{}, fmt.Errorf("close terraform state sensitive_attributes index value: %w", err)
 	}
-	return skippable, nil
+	return info, nil
+}
+
+func readSensitiveIndexType(decoder *json.Decoder, info *sensitiveIndexInfo) error {
+	typeToken, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("read terraform state sensitive_attributes index type: %w", err)
+	}
+	switch typed := typeToken.(type) {
+	case string:
+		switch strings.TrimSpace(typed) {
+		case "number":
+			info.skippable = true
+			info.isStringType = false
+		case "string":
+			info.skippable = false
+			info.isStringType = true
+		default:
+			info.skippable = false
+			info.isStringType = false
+		}
+	case json.Delim:
+		info.isStringType = false
+		if typed == '[' {
+			composite, err := readCompositeCTYTypeArray(decoder)
+			if err != nil {
+				return err
+			}
+			info.skippable = composite
+		} else {
+			if err := skipNested(decoder, typed); err != nil {
+				return err
+			}
+			info.skippable = false
+		}
+	default:
+		info.skippable = false
+		info.isStringType = false
+	}
+	return nil
+}
+
+func readSensitiveIndexRawValue(decoder *json.Decoder, info *sensitiveIndexInfo) error {
+	valToken, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("read terraform state sensitive_attributes index value: %w", err)
+	}
+	switch typed := valToken.(type) {
+	case string:
+		info.hasStringVal = true
+		info.stringVal = typed
+	case json.Delim:
+		info.hasStringVal = false
+		return skipNested(decoder, typed)
+	default:
+		info.hasStringVal = false
+	}
+	return nil
 }
 
 func readCompositeCTYTypeArray(decoder *json.Decoder) (bool, error) {
@@ -309,178 +450,4 @@ func readCompositeCTYTypeArray(decoder *json.Decoder) (bool, error) {
 		return false, fmt.Errorf("close terraform state sensitive_attributes index type: %w", err)
 	}
 	return valid, nil
-}
-
-func (p *stateParser) appendFactRedaction(factRedactions *[]sdk.Redaction, field string, reason string) {
-	p.recordRedaction(reason)
-	*factRedactions = append(*factRedactions, sdk.Redaction{Field: field, Reason: reason})
-}
-
-// pruneAllowlistedComposite filters a walked composite attribute down to only
-// the explicit leaf dot-paths permitted by SchemaAttributePathFilter while
-// recording redactions for any sensitive fields inside dropped or kept subtrees.
-func (p *stateParser) pruneAllowlistedComposite(
-	filter SchemaAttributePathFilter,
-	resourceType string,
-	value any,
-	dotPath string,
-	sourcePath string,
-	attrPath string,
-	sensitiveAttrs sensitiveAttributeSet,
-	factRedactions *[]sdk.Redaction,
-) (any, bool) {
-	if sensitiveAttrs.IsSensitive(dotPath) {
-		p.appendFactRedaction(factRedactions, attrPath, ReasonKnownSensitiveKey)
-		return nil, false
-	}
-
-	switch typed := value.(type) {
-	case map[string]any:
-		if !filter.IsAllowedPathPrefix(resourceType, dotPath) {
-			p.recordSensitiveInDroppedSubtree(typed, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
-			return nil, false
-		}
-		keys := make([]string, 0, len(typed))
-		for key := range typed {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		out := make(map[string]any)
-		for _, key := range keys {
-			child := typed[key]
-			childDotPath := dotPath + "." + key
-			childSourcePath := sourcePath + "." + key
-			childAttrPath := attrPath + "." + key
-			isLeaf := filter.IsAllowedLeafPath(resourceType, childDotPath)
-			isPrefix := filter.IsAllowedPathPrefix(resourceType, childDotPath)
-			if !isLeaf && !isPrefix {
-				if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) || p.options.RedactionRules.isSensitiveSource(childSourcePath) {
-					p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
-				} else {
-					p.recordSensitiveInDroppedSubtree(child, childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions)
-				}
-				continue
-			}
-			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) {
-				p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
-				continue
-			}
-			pruned, keep := p.pruneAllowlistedComposite(
-				filter, resourceType, child, childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions,
-			)
-			if keep {
-				out[key] = pruned
-			}
-		}
-		if len(out) == 0 {
-			return nil, false
-		}
-		return out, true
-
-	case []any:
-		if filter.IsAllowedLeafPath(resourceType, dotPath) {
-			if len(typed) == 0 {
-				return []any{}, true
-			}
-			out := make([]any, 0, len(typed))
-			for _, elem := range typed {
-				switch elem.(type) {
-				case map[string]any, []any:
-					p.recordSensitiveInDroppedSubtree(elem, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
-				case nil:
-					out = append(out, nil)
-				default:
-					classified, keep := p.classifyLeafScalar(elem, sourcePath, attrPath, factRedactions)
-					if keep {
-						out = append(out, classified)
-					}
-				}
-			}
-			return out, true
-		}
-		if filter.IsAllowedPathPrefix(resourceType, dotPath) {
-			out := make([]any, 0, len(typed))
-			for _, elem := range typed {
-				pruned, keep := p.pruneAllowlistedComposite(
-					filter, resourceType, elem, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions,
-				)
-				if keep {
-					out = append(out, pruned)
-				}
-			}
-			if len(out) == 0 {
-				return nil, false
-			}
-			return out, true
-		}
-		p.recordSensitiveInDroppedSubtree(typed, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
-		return nil, false
-
-	case nil:
-		if filter.IsAllowedLeafPath(resourceType, dotPath) {
-			return nil, true
-		}
-		return nil, false
-
-	default:
-		if !filter.IsAllowedLeafPath(resourceType, dotPath) {
-			return nil, false
-		}
-		return p.classifyLeafScalar(typed, sourcePath, attrPath, factRedactions)
-	}
-}
-
-func (p *stateParser) classifyLeafScalar(
-	value any,
-	sourcePath string,
-	attrPath string,
-	factRedactions *[]sdk.Redaction,
-) (any, bool) {
-	decision := p.options.RedactionRules.Classify(sourcePath, SchemaKnown, FieldScalar)
-	switch decision.Action {
-	case ActionRedact:
-		p.appendFactRedaction(factRedactions, attrPath, decision.Reason)
-		return redactionMap(RedactScalar(value, decision.Reason, decision.Source, p.options.RedactionKey)), true
-	case ActionDrop:
-		p.appendFactRedaction(factRedactions, attrPath, decision.Reason)
-		return nil, false
-	default:
-		return value, true
-	}
-}
-
-func (p *stateParser) recordSensitiveInDroppedSubtree(
-	value any,
-	dotPath string,
-	sourcePath string,
-	attrPath string,
-	sensitiveAttrs sensitiveAttributeSet,
-	factRedactions *[]sdk.Redaction,
-) {
-	if sensitiveAttrs.IsSensitive(dotPath) {
-		p.appendFactRedaction(factRedactions, attrPath, ReasonKnownSensitiveKey)
-		return
-	}
-	switch typed := value.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(typed))
-		for key := range typed {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			childDotPath := dotPath + "." + key
-			childSourcePath := sourcePath + "." + key
-			childAttrPath := attrPath + "." + key
-			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) || p.options.RedactionRules.isSensitiveSource(childSourcePath) {
-				p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
-				continue
-			}
-			p.recordSensitiveInDroppedSubtree(typed[key], childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions)
-		}
-	case []any:
-		for _, elem := range typed {
-			p.recordSensitiveInDroppedSubtree(elem, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
-		}
-	}
 }

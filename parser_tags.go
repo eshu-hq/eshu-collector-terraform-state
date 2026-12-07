@@ -90,7 +90,7 @@ func (p *stateParser) emitTagObservations(
 		if !attribute.TagMap {
 			continue
 		}
-		if sensitiveAttrs.IsSensitive(attribute.Key) {
+		if sensitiveAttrs.IsDirectOrRootSensitive(attribute.Key) {
 			p.recordRedaction(ReasonKnownSensitiveKey)
 			continue
 		}
@@ -115,7 +115,7 @@ func (p *stateParser) emitTagObservations(
 			if err := p.checkContext(); err != nil {
 				return err
 			}
-			if sensitiveAttrs.IsSensitive(attribute.Key + "." + tag.Key) {
+			if sensitiveAttrs.IsMapMemberSensitive(attribute.Key, tag.Key) {
 				p.recordRedaction(ReasonKnownSensitiveKey)
 				continue
 			}

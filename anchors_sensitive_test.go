@@ -401,3 +401,95 @@ func TestSensitiveAttributesSuppressIncidentRoutingFields(t *testing.T) {
 		t.Fatalf("aws_sns_topic.pagerduty_arn_sens = %#v", routeARN)
 	}
 }
+
+// TestSensitiveAttributesTagMapMemberGranularity proves string-indexed tag
+// paths drop only the sensitive tag key(s) while preserving non-sensitive
+// sibling tag observations, whereas direct [get_attr("tags")] and root []
+// suppress all tag observations for the resource.
+func TestSensitiveAttributesTagMapMemberGranularity(t *testing.T) {
+	t.Parallel()
+
+	state := `{"serial":49,"lineage":"lin-tag-member-sens","resources":[
+		{"mode":"managed","type":"aws_lb_target_group","name":"member_sens","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances":[{"attributes":{"arn":"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/member/1","id":"tg-member-1","name":"member-tg",
+				"tags":{"env":"prod","owner_pin":"shh-owner-pin-secret","app.k8s/secret":"shh-dot-tag-secret"},
+				"tags_all":{"env":"prod","owner_pin":"shh-owner-pin-all"}},
+				"sensitive_attributes":[
+					[{"type":"get_attr","value":"tags"},{"type":"index","value":{"value":"owner_pin","type":"string"}}],
+					[{"type":"get_attr","value":"tags"},{"type":"index","value":{"type":"string","value":"app.k8s/secret"}}],
+					[{"type":"get_attr","value":"tags_all"},{"type":"index","value":{"value":"owner_pin","type":"string"}}]
+				]}]},
+		{"mode":"managed","type":"aws_lb_target_group","name":"direct_tags","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances":[{"attributes":{"arn":"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/direct/2","id":"tg-direct-2","name":"direct-tg",
+				"tags":{"env":"prod","owner_pin":"shh-direct-tags"}},
+				"sensitive_attributes":[[{"type":"get_attr","value":"tags"}]]}]},
+		{"mode":"managed","type":"aws_lb_target_group","name":"root_tags","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances":[{"attributes":{"arn":"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/root/3","id":"tg-root-3","name":"root-tg",
+				"tags":{"env":"prod","owner_pin":"shh-root-tags"}},
+				"sensitive_attributes":[[]]}]},
+		{"mode":"managed","type":"aws_lb_target_group","name":"mixed_tags","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances":[{"attributes":{"arn":"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/mixed/4","id":"tg-mixed-4","name":"mixed-tg",
+				"tags":{"env":"prod","owner_pin":"shh-mixed-tags"}},
+				"sensitive_attributes":[[{"type":"get_attr","value":"tags"},{"type":"index","value":{"value":"owner_pin","type":"string"}}],[{"type":"get_attr","value":"tags"}]]}]},
+		{"mode":"managed","type":"aws_lb_target_group","name":"nonstring_index_tags","provider":"provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances":[{"attributes":{"arn":"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/nonstring/5","id":"tg-nonstring-5","name":"nonstring-tg",
+				"tags":{"env":"prod","owner_pin":"shh-nonstring-tags"}},
+				"sensitive_attributes":[[{"type":"get_attr","value":"tags"},{"type":"index","value":{"value":true,"type":"bool"}}]]}]}
+	]}`
+
+	res, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
+		ObservedAt: testObservedAt(),
+		SourceURI:  "s3://state-bucket/tag-member/terraform.tfstate",
+	})
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	assertHostAccepts(t, res)
+
+	rawAll, _ := json.Marshal(res.Facts)
+	for _, secret := range []string{"shh-owner-pin-secret", "shh-dot-tag-secret", "shh-owner-pin-all", "shh-direct-tags", "shh-root-tags", "shh-mixed-tags", "shh-nonstring-tags", "owner_pin", "app.k8s/secret"} {
+		if strings.Contains(string(rawAll), secret) {
+			t.Fatalf("emitted facts leaked sensitive tag data %q: %s", secret, rawAll)
+		}
+	}
+
+	tagsByAddr := map[string][]map[string]any{}
+	for i := range res.Facts {
+		fact := &res.Facts[i]
+		if fact.Kind == FactKindStateResource && fact.Payload["address"] == "aws_lb_target_group.member_sens" {
+			attrs := fact.Payload["attributes"].(map[string]any)
+			if _, hasTags := attrs["tags"]; hasTags {
+				t.Fatalf("member_sens leaked tags into attributes: %#v", attrs)
+			}
+		}
+		if fact.Kind == FactKindStateTagObservation {
+			addr := fact.Payload["resource_address"].(string)
+			tagsByAddr[addr] = append(tagsByAddr[addr], fact.Payload)
+		}
+	}
+
+	envHash := tagKeyHash("env")
+	memberTags := tagsByAddr["aws_lb_target_group.member_sens"]
+	if len(memberTags) != 2 {
+		t.Fatalf("member_sens tag observations = %d (%#v), want 2 (tags.env + tags_all.env)", len(memberTags), memberTags)
+	}
+	sources := map[string]bool{}
+	for _, payload := range memberTags {
+		if payload["tag_key_hash"] != envHash {
+			t.Fatalf("member_sens emitted non-env tag observation: %#v", payload)
+		}
+		sources[payload["tag_source"].(string)] = true
+	}
+	if !sources["tags"] || !sources["tags_all"] {
+		t.Fatalf("member_sens tag sources = %v, want both tags and tags_all", sources)
+	}
+	for _, suppressed := range []string{"aws_lb_target_group.direct_tags", "aws_lb_target_group.root_tags", "aws_lb_target_group.mixed_tags", "aws_lb_target_group.nonstring_index_tags"} {
+		if got := tagsByAddr[suppressed]; len(got) != 0 {
+			t.Fatalf("%s emitted tag observations = %#v, want none", suppressed, got)
+		}
+	}
+	sensSet, err := readSensitiveAttributes(json.NewDecoder(strings.NewReader(`[[{"type":"get_attr","value":"tags"},{"type":"index","value":{"value":"owner_pin","type":"string"}}]]`)))
+	if err != nil || !sensSet.IsSensitive("tags") || sensSet.IsDirectOrRootSensitive("tags") || !sensSet.IsMapMemberSensitive("tags", "owner_pin") || sensSet.IsMapMemberSensitive("tags", "env") {
+		t.Fatalf("readSensitiveAttributes member sensitivity contract violated: err=%v set=%+v", err, sensSet)
+	}
+}
