@@ -173,38 +173,3 @@ func TestMissingIdentityPartialResultMatchesLiveContract(t *testing.T) {
 		t.Fatalf("MissingIdentityPartialResult(expired) = (%+v, %v), want terminal", term, err)
 	}
 }
-
-// TestEmptyDiscoverySnapshotMarksEmptyDiscovery proves a 0-candidate bucket
-// listing preserves authoritative empty-discovery behavior while explicitly
-// marking empty_discovery=true on the snapshot payload, and that a real state
-// snapshot does not carry that marker.
-func TestEmptyDiscoverySnapshotMarksEmptyDiscovery(t *testing.T) {
-	t.Parallel()
-
-	live, err := ParseLiveConfig(opsQALiveConfig())
-	if err != nil {
-		t.Fatalf("ParseLiveConfig error = %v", err)
-	}
-	emptyRes, err := CollectLive(context.Background(), liveTestClaim(), live, &fakeLiveReader{}, CollectOptions{ObservedAt: testObservedAt()})
-	if err != nil {
-		t.Fatalf("CollectLive(empty) error = %v", err)
-	}
-	if emptyRes.State != sdk.ResultComplete || len(emptyRes.Facts) != 1 || emptyRes.Facts[0].Kind != FactKindStateSnapshot {
-		t.Fatalf("empty discovery result = (%q, %+v), want complete with 1 snapshot", emptyRes.State, emptyRes.Facts)
-	}
-	if got := emptyRes.Facts[0].Payload["empty_discovery"]; got != true {
-		t.Fatalf("empty discovery payload[empty_discovery] = %#v, want true", got)
-	}
-	assertHostAccepts(t, emptyRes)
-
-	realRes, err := Collect(testClaim(), strings.NewReader(`{"serial":1,"lineage":"lin-real","resources":[]}`), CollectOptions{
-		ObservedAt: testObservedAt(),
-		SourceURI:  "s3://b/real.tfstate",
-	})
-	if err != nil {
-		t.Fatalf("Collect(real) error = %v", err)
-	}
-	if _, exists := realRes.Facts[0].Payload["empty_discovery"]; exists {
-		t.Fatalf("real snapshot unexpectedly carried empty_discovery: %#v", realRes.Facts[0].Payload)
-	}
-}

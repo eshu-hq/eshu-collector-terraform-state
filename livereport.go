@@ -110,7 +110,6 @@ func emptyDiscoverySnapshotResult(claim sdk.Claim, observedAt time.Time, limits 
 		"format_version":    "",
 		"terraform_version": "",
 		"source_size_bytes": int64(0),
-		"empty_discovery":   true,
 	}
 	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
 		return factschema.EncodeTerraformStateSnapshot(tfstatev1.Snapshot{
