@@ -254,18 +254,7 @@ func TestEightNewlyAllowlistedTypesAttributesAndAnchors(t *testing.T) {
 	if _, leaked := meta["instance_metadata_tags"]; leaked {
 		t.Fatalf("lt metadata_options leaked non-allowlisted key: %#v", meta)
 	}
-	// eshu-sdk/collector@v0.2.0-rc.4 rejects map key "http_tokens" via
-	// sensitiveQueryPattern until carved out in redactionSafePayloadKeys;
-	// fail closed while sdk.IsSensitiveKeyName("http_tokens") is true so host
-	// validation accepts the fact, and preserve it once carved out.
-	if sdk.IsSensitiveKeyName("http_tokens") {
-		if _, present := meta["http_tokens"]; present {
-			t.Fatalf("http_tokens must be omitted while sdk.IsSensitiveKeyName rejects it: %#v", meta)
-		}
-		if !hasRedaction(lt, "attributes.metadata_options.http_tokens", ReasonKnownSensitiveKey) {
-			t.Fatalf("missing redaction record for http_tokens: %+v", lt.Redactions)
-		}
-	} else if meta["http_tokens"] != "required" {
+	if meta["http_tokens"] != "required" {
 		t.Fatalf("lt metadata_options[http_tokens] = %#v, want required", meta["http_tokens"])
 	}
 	if len(anchorKindsOf(lt)) != 3 {
