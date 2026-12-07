@@ -48,11 +48,12 @@ func (p *stateParser) emitAppliedIncidentRoutingEvidence(
 	resource resourceContext,
 	address string,
 	attributes []attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
 ) error {
 	resourceType := strings.TrimSpace(resource.Type)
 	attributeByKey := attributeMap(attributes)
 	if _, ok := pagerDutyAppliedResourceClasses[resourceType]; ok {
-		return p.emitAppliedPagerDutyResource(resource, address, attributeByKey)
+		return p.emitAppliedPagerDutyResource(resource, address, attributeByKey, sensitiveAttrs)
 	}
 	if strings.HasPrefix(resourceType, "pagerduty_") {
 		return p.emitWarning(warningPayload{
@@ -64,8 +65,8 @@ func (p *stateParser) emitAppliedIncidentRoutingEvidence(
 			},
 		})
 	}
-	if routeType, ok := alertRouteResourceTypes[resourceType]; ok && isPagerDutyAlertRouteCandidate(resource, address, attributeByKey) {
-		return p.emitAppliedAlertRoute(resource, address, routeType, attributeByKey)
+	if routeType, ok := alertRouteResourceTypes[resourceType]; ok && isPagerDutyAlertRouteCandidate(resource, address, attributeByKey, sensitiveAttrs) {
+		return p.emitAppliedAlertRoute(resource, address, routeType, attributeByKey, sensitiveAttrs)
 	}
 	return nil
 }
@@ -74,39 +75,43 @@ func (p *stateParser) emitAppliedPagerDutyResource(
 	resource resourceContext,
 	address string,
 	attributes map[string]attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
 ) error {
 	resourceType := strings.TrimSpace(resource.Type)
 	payload := p.incidentRoutingBasePayload(resource, address)
 	payload["resource_class"] = pagerDutyAppliedResourceClasses[resourceType]
 
-	if id, ok := scalarString(attributes["id"]); ok {
+	var redactions []sdk.Redaction
+	if id, ok := p.nonSensitiveScalarString(attributes, "id", sensitiveAttrs, &redactions); ok {
 		payload["provider_object_id"] = id
 	}
-	if name, ok := scalarString(attributes["name"]); ok {
+	if name, ok := p.nonSensitiveScalarString(attributes, "name", sensitiveAttrs, &redactions); ok {
 		payload["name_fingerprint"] = incidentRoutingFingerprint(name)
 	}
-	if escalationPolicy, ok := scalarString(attributes["escalation_policy"]); ok {
+	if escalationPolicy, ok := p.nonSensitiveScalarString(attributes, "escalation_policy", sensitiveAttrs, &redactions); ok {
 		payload["escalation_policy_reference"] = escalationPolicy
 	}
-	if service, ok := scalarString(attributes["service"]); ok {
+	if service, ok := p.nonSensitiveScalarString(attributes, "service", sensitiveAttrs, &redactions); ok {
 		payload["service_reference"] = service
 	}
-	if integrationType, ok := firstScalarString(attributes, "type", "integration_type"); ok {
+	if integrationType, ok := p.nonSensitiveScalarString(attributes, "type", sensitiveAttrs, &redactions); ok {
+		payload["integration_type"] = integrationType
+	} else if integrationType, ok := p.nonSensitiveScalarString(attributes, "integration_type", sensitiveAttrs, &redactions); ok {
 		payload["integration_type"] = integrationType
 	}
-	if alertCreation, ok := scalarString(attributes["alert_creation"]); ok {
+	if alertCreation, ok := p.nonSensitiveScalarString(attributes, "alert_creation", sensitiveAttrs, &redactions); ok {
 		payload["alert_creation"] = alertCreation
 	}
-	if deliveryMethod, ok := scalarString(attributes["delivery_method"]); ok {
+	if deliveryMethod, ok := p.nonSensitiveScalarString(attributes, "delivery_method", sensitiveAttrs, &redactions); ok {
 		payload["delivery_method"] = deliveryMethod
 	}
-	if objectID, ok := scalarString(attributes["webhook_object_id"]); ok {
+	if objectID, ok := p.nonSensitiveScalarString(attributes, "webhook_object_id", sensitiveAttrs, &redactions); ok {
 		payload["webhook_object_reference"] = objectID
 	}
-	if objectType, ok := scalarString(attributes["object_type"]); ok {
+	if objectType, ok := p.nonSensitiveScalarString(attributes, "object_type", sensitiveAttrs, &redactions); ok {
 		payload["webhook_object_type"] = objectType
 	}
-	redactions := p.recordPagerDutyRedactedPresence(
+	redactions = append(redactions, p.recordPagerDutyRedactedPresence(
 		payload,
 		attributes,
 		"config",
@@ -118,7 +123,10 @@ func (p *stateParser) emitAppliedPagerDutyResource(
 		"secret",
 		"url",
 		"webhook_secret",
-	)
+	)...)
+	if len(redactions) > 0 || sensitiveAttrs.allSensitive {
+		payload["redaction_state"] = "redacted"
+	}
 	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
 		return factschema.EncodeIncidentRoutingAppliedPagerDutyResource(incidentv1.AppliedPagerDutyResource{
 			SourceClass:               incidentRoutingSourceClassApplied,
@@ -167,22 +175,25 @@ func (p *stateParser) emitAppliedAlertRoute(
 	address string,
 	routeType string,
 	attributes map[string]attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
 ) error {
 	payload := p.incidentRoutingBasePayload(resource, address)
 	payload["route_type"] = routeType
-	if arn, ok := scalarString(attributes["arn"]); ok && strings.HasPrefix(arn, "arn:") {
+	var redactions []sdk.Redaction
+	if arn, ok := p.nonSensitiveScalarString(attributes, "arn", sensitiveAttrs, &redactions); ok && strings.HasPrefix(arn, "arn:") {
 		payload["aws_arn"] = arn
 	}
 	for _, key := range []string{"name", "function_name", "target_id", "rule"} {
-		if value, ok := scalarString(attributes[key]); ok {
+		if value, ok := p.nonSensitiveScalarString(attributes, key, sensitiveAttrs, &redactions); ok {
 			payload[key+"_fingerprint"] = incidentRoutingFingerprint(value)
 		}
 	}
-	var redactions []sdk.Redaction
 	if endpoint, ok := scalarString(attributes["endpoint"]); ok {
 		payload["endpoint_redacted"] = true
-		payload["target_reference_kind"] = "pagerduty_endpoint_redacted"
-		payload["target_reference_fingerprint"] = incidentRoutingFingerprint(endpoint)
+		if !sensitiveAttrs.IsSensitive("endpoint") {
+			payload["target_reference_kind"] = "pagerduty_endpoint_redacted"
+			payload["target_reference_fingerprint"] = incidentRoutingFingerprint(endpoint)
+		}
 		p.recordRedaction(ReasonKnownSensitiveKey)
 		redactions = append(redactions, sdk.Redaction{Field: "attributes.endpoint", Reason: ReasonKnownSensitiveKey})
 	}
@@ -190,7 +201,7 @@ func (p *stateParser) emitAppliedAlertRoute(
 		payload["value_redacted"] = true
 		p.recordRedaction(ReasonKnownSensitiveKey)
 		redactions = append(redactions, sdk.Redaction{Field: "attributes.value", Reason: ReasonKnownSensitiveKey})
-		if containsPagerDuty(value) {
+		if !sensitiveAttrs.IsSensitive("value") && containsPagerDuty(value) {
 			payload["target_reference_kind"] = "pagerduty_reference_redacted"
 			payload["target_reference_fingerprint"] = incidentRoutingFingerprint(value)
 		}
@@ -200,7 +211,7 @@ func (p *stateParser) emitAppliedAlertRoute(
 		p.recordRedaction(ReasonKnownSensitiveKey)
 		redactions = append(redactions, sdk.Redaction{Field: "attributes.policy", Reason: ReasonKnownSensitiveKey})
 	}
-	setRoutingRedactionState(payload)
+	setRoutingRedactionState(payload, len(redactions) > 0 || sensitiveAttrs.allSensitive)
 	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
 		return factschema.EncodeIncidentRoutingAppliedAlertRoute(incidentv1.AppliedAlertRoute{
 			SourceClass:                incidentRoutingSourceClassApplied,
@@ -297,13 +308,25 @@ func attributeMap(attributes []attributeValue) map[string]attributeValue {
 	return byKey
 }
 
-func firstScalarString(attributes map[string]attributeValue, keys ...string) (string, bool) {
-	for _, key := range keys {
-		if value, ok := scalarString(attributes[key]); ok {
-			return value, true
-		}
+func (p *stateParser) nonSensitiveScalarString(
+	attributes map[string]attributeValue,
+	key string,
+	sensitiveAttrs sensitiveAttributeSet,
+	redactions *[]sdk.Redaction,
+) (string, bool) {
+	attr, present := attributes[key]
+	if !present {
+		return "", false
 	}
-	return "", false
+	if sensitiveAttrs.IsSensitive(key) {
+		p.recordRedaction(ReasonKnownSensitiveKey)
+		*redactions = append(*redactions, sdk.Redaction{
+			Field:  "attributes." + key,
+			Reason: ReasonKnownSensitiveKey,
+		})
+		return "", false
+	}
+	return scalarString(attr)
 }
 
 func scalarString(attribute attributeValue) (string, bool) {
@@ -329,7 +352,11 @@ func scalarString(attribute attributeValue) (string, bool) {
 	}
 }
 
-func setRoutingRedactionState(payload map[string]any) {
+func setRoutingRedactionState(payload map[string]any, redacted bool) {
+	if redacted {
+		payload["redaction_state"] = "redacted"
+		return
+	}
 	for _, key := range []string{"endpoint_redacted", "value_redacted", "policy_redacted"} {
 		if payload[key] == true {
 			payload["redaction_state"] = "redacted"
@@ -339,13 +366,21 @@ func setRoutingRedactionState(payload map[string]any) {
 	payload["redaction_state"] = "none"
 }
 
-func isPagerDutyAlertRouteCandidate(resource resourceContext, address string, attributes map[string]attributeValue) bool {
+func isPagerDutyAlertRouteCandidate(
+	resource resourceContext,
+	address string,
+	attributes map[string]attributeValue,
+	sensitiveAttrs sensitiveAttributeSet,
+) bool {
 	for _, value := range []string{address, resource.Module, resource.Name} {
 		if containsPagerDuty(value) {
 			return true
 		}
 	}
 	for _, key := range []string{"arn", "name", "function_name", "target_id", "rule", "endpoint", "value"} {
+		if sensitiveAttrs.IsSensitive(key) {
+			continue
+		}
 		if value, ok := scalarString(attributes[key]); ok && containsPagerDuty(value) {
 			return true
 		}

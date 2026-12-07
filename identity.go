@@ -257,8 +257,15 @@ func providerFromResourceType(resourceType string) string {
 	return provider
 }
 
-func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKey string, scalar bool) SchemaTrust {
+func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKey string, scalar bool, nonNil bool) SchemaTrust {
 	trust := p.schemaTrust(resourceType, attributeKey)
+	if trust == SchemaKnown && scalar && nonNil {
+		if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
+			if !filter.IsAllowedLeafPath(resourceType, attributeKey) {
+				trust = SchemaUnknown
+			}
+		}
+	}
 	if trust == SchemaKnown {
 		return trust
 	}

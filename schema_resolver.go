@@ -241,35 +241,40 @@ func defaultSchemaResolver() (ProviderSchemaResolver, error) {
 		if !ok {
 			set = map[string]struct{}{}
 			loaded.stateAttributes[resourceType] = set
-			if baseLeaves, hasLeaves := base.allowedLeafPaths[resourceType]; hasLeaves {
-				if loaded.allowedLeafPaths == nil {
-					loaded.allowedLeafPaths = map[string]map[string]struct{}{}
-				}
-				copied := make(map[string]struct{}, len(baseLeaves))
-				for p := range baseLeaves {
-					copied[p] = struct{}{}
-				}
-				loaded.allowedLeafPaths[resourceType] = copied
-			}
-			if basePrefixes, hasPrefixes := base.allowedPathPrefixes[resourceType]; hasPrefixes {
-				if loaded.allowedPathPrefixes == nil {
-					loaded.allowedPathPrefixes = map[string]map[string]struct{}{}
-				}
-				copied := make(map[string]struct{}, len(basePrefixes))
-				for p := range basePrefixes {
-					copied[p] = struct{}{}
-				}
-				loaded.allowedPathPrefixes[resourceType] = copied
-			}
+			copyPathSet(base.allowedLeafPaths, &loaded.allowedLeafPaths, resourceType)
+			copyPathSet(base.allowedPathPrefixes, &loaded.allowedPathPrefixes, resourceType)
 		}
 		for k := range keys {
 			if loaded.IsSensitiveAttribute(resourceType, k) {
 				continue
 			}
+			// Never merge drift-allowlist composite prefix keys into a
+			// resource type defined by ESHU_TERRAFORM_SCHEMA_DIR without
+			// allowlist leaf path filtering.
+			if ok {
+				if _, inLoaded := set[k]; !inLoaded && base.IsAllowedPathPrefix(resourceType, k) {
+					continue
+				}
+			}
 			set[k] = struct{}{}
 		}
 	}
 	return loaded, nil
+}
+
+func copyPathSet(src map[string]map[string]struct{}, dst *map[string]map[string]struct{}, resourceType string) {
+	paths, ok := src[resourceType]
+	if !ok {
+		return
+	}
+	if *dst == nil {
+		*dst = map[string]map[string]struct{}{}
+	}
+	copied := make(map[string]struct{}, len(paths))
+	for p := range paths {
+		copied[p] = struct{}{}
+	}
+	(*dst)[resourceType] = copied
 }
 
 type providerSchemaBundle struct {

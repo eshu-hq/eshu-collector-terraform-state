@@ -51,106 +51,54 @@ func TestEightNewlyAllowlistedTypesAttributesAndAnchors(t *testing.T) {
 		"lineage": "lin-12307-allowlist",
 		"resources": [
 			{
-				"module": "module.app",
-				"mode": "managed",
-				"type": "aws_autoscaling_group",
-				"name": "this",
-				"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-				"instances": [{
-					"attributes": {
-						"arn": "arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:1:autoScalingGroupName/app-asg",
-						"id": "app-asg",
-						"name": "app-asg",
-						"name_prefix": "app-",
-						"desired_capacity": 4,
-						"min_size": 2,
-						"max_size": 8,
-						"health_check_type": "ELB",
-						"target_group_arns": ["arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/app/111"],
-						"vpc_zone_identifier": ["subnet-aaa", "subnet-bbb"],
-						"launch_template": [{"id": "lt-123", "version": "$Latest", "name": "non-allowlisted-lt-name"}],
-						"service_linked_role_arn": "arn:aws:iam::123456789012:role/non-allowlisted"
-					}
-				}]
+				"module": "module.app", "mode": "managed", "type": "aws_autoscaling_group", "name": "this", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+				"instances": [{"attributes": {
+					"arn": "arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:1:autoScalingGroupName/app-asg",
+					"id": "app-asg", "name": "app-asg", "name_prefix": "app-",
+					"desired_capacity": 4, "min_size": 2, "max_size": 8, "health_check_type": "ELB",
+					"target_group_arns": ["arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/app/111"],
+					"vpc_zone_identifier": ["subnet-aaa", "subnet-bbb"],
+					"launch_template": [{"id": "lt-123", "version": "$Latest", "name": "non-allowlisted-lt-name"}],
+					"service_linked_role_arn": "arn:aws:iam::123456789012:role/non-allowlisted"
+				}}]
 			},
 			{
-				"mode": "managed",
-				"type": "aws_launch_template",
-				"name": "web",
-				"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-				"instances": [{
-					"attributes": {
-						"arn": "arn:aws:ec2:us-east-1:123456789012:launch-template/lt-123",
-						"id": "lt-123",
-						"name": "web-lt",
-						"name_prefix": "web-",
-						"default_version": 1,
-						"latest_version": 3,
-						"image_id": "ami-0123456789",
-						"instance_type": "m6i.large",
-						"vpc_security_group_ids": ["sg-111"],
-						"iam_instance_profile": [{"arn": "arn:aws:iam::123456789012:instance-profile/web", "name": "web-profile", "extra": "drop-me"}],
-						"metadata_options": [{"http_endpoint": "enabled", "http_put_response_hop_limit": 1, "http_tokens": "required", "instance_metadata_tags": "disabled"}],
-						"user_data": "IyEvYmluL2Jhc2gKZXhwb3J0IERCX1BBU1M9c3VwZXItc2VjcmV0LXVzZXJkYXRh"
-					}
-				}]
+				"mode": "managed", "type": "aws_launch_template", "name": "web", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+				"instances": [{"attributes": {
+					"arn": "arn:aws:ec2:us-east-1:123456789012:launch-template/lt-123",
+					"id": "lt-123", "name": "web-lt", "name_prefix": "web-", "default_version": 1, "latest_version": 3,
+					"image_id": "ami-0123456789", "instance_type": "m6i.large", "vpc_security_group_ids": ["sg-111"],
+					"iam_instance_profile": [{"arn": "arn:aws:iam::123456789012:instance-profile/web", "name": "web-profile", "extra": "drop-me"}],
+					"metadata_options": [{"http_endpoint": "enabled", "http_put_response_hop_limit": 1, "http_tokens": "required", "instance_metadata_tags": "disabled"}],
+					"user_data": "IyEvYmluL2Jhc2gKZXhwb3J0IERCX1BBU1M9c3VwZXItc2VjcmV0LXVzZXJkYXRh"
+				}}]
 			},
 			{
-				"mode": "managed",
-				"type": "aws_lb",
-				"name": "edge",
-				"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-				"instances": [{
-					"attributes": {
-						"arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/edge/123",
-						"id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/edge/123",
-						"name": "edge-alb",
-						"name_prefix": "",
-						"dns_name": "edge-alb.us-east-1.elb.amazonaws.com",
-						"drop_invalid_header_fields": true,
-						"internal": false,
-						"load_balancer_type": "application",
-						"security_groups": ["sg-edge"],
-						"subnets": ["subnet-pub-1", "subnet-pub-2"],
-						"access_logs": [{"bucket": "edge-logs", "enabled": true, "prefix": "alb", "extra": "drop-me"}]
-					}
-				}]
+				"mode": "managed", "type": "aws_lb", "name": "edge", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+				"instances": [{"attributes": {
+					"arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/edge/123",
+					"id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/edge/123",
+					"name": "edge-alb", "name_prefix": "", "dns_name": "edge-alb.us-east-1.elb.amazonaws.com",
+					"drop_invalid_header_fields": true, "internal": false, "load_balancer_type": "application",
+					"security_groups": ["sg-edge"], "subnets": ["subnet-pub-1", "subnet-pub-2"],
+					"access_logs": [{"bucket": "edge-logs", "enabled": true, "prefix": "alb", "extra": "drop-me"}]
+				}}]
 			},
 			{
-				"mode": "managed",
-				"type": "aws_lb_target_group",
-				"name": "api",
-				"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-				"instances": [{
-					"attributes": {
-						"arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/api/222",
-						"id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/api/222",
-						"name": "api-tg",
-						"name_prefix": "api-",
-						"port": 8080,
-						"protocol": "HTTP",
-						"target_type": "ip",
-						"vpc_id": "vpc-123"
-					}
-				}]
+				"mode": "managed", "type": "aws_lb_target_group", "name": "api", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+				"instances": [{"attributes": {
+					"arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/api/222",
+					"id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/api/222",
+					"name": "api-tg", "name_prefix": "api-", "port": 8080, "protocol": "HTTP", "target_type": "ip", "vpc_id": "vpc-123"
+				}}]
 			},
 			{
-				"mode": "data",
-				"type": "aws_lb_target_group",
-				"name": "shared",
-				"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-				"instances": [{
-					"attributes": {
-						"arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shared/333",
-						"id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shared/333",
-						"name": "shared-tg",
-						"name_prefix": "shared-prefix-should-redact",
-						"port": 443,
-						"protocol": "HTTPS",
-						"target_type": "instance",
-						"vpc_id": "vpc-shared"
-					}
-				}]
+				"mode": "data", "type": "aws_lb_target_group", "name": "shared", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+				"instances": [{"attributes": {
+					"arn": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shared/333",
+					"id": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/shared/333",
+					"name": "shared-tg", "name_prefix": "shared-prefix-should-redact", "port": 443, "protocol": "HTTPS", "target_type": "instance", "vpc_id": "vpc-shared"
+				}}]
 			},
 			{
 				"mode": "managed",
@@ -186,26 +134,12 @@ func TestEightNewlyAllowlistedTypesAttributesAndAnchors(t *testing.T) {
 				}]
 			},
 			{
-				"mode": "managed",
-				"type": "aws_wafv2_web_acl",
-				"name": "edge_acl",
-				"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
-				"instances": [{
-					"attributes": {
-						"arn": "arn:aws:wafv2:us-east-1:123456789012:regional/webacl/edge/111",
-						"id": "waf-111",
-						"name": "edge-waf",
-						"description": "Edge protection",
-						"scope": "REGIONAL",
-						"capacity": 250,
-						"visibility_config": [{
-							"cloudwatch_metrics_enabled": true,
-							"metric_name": "edge-waf-metric",
-							"sampled_requests_enabled": true,
-							"extra_nested": "drop-me"
-						}]
-					}
-				}]
+				"mode": "managed", "type": "aws_wafv2_web_acl", "name": "edge_acl", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+				"instances": [{"attributes": {
+					"arn": "arn:aws:wafv2:us-east-1:123456789012:regional/webacl/edge/111", "id": "waf-111", "name": "edge-waf",
+					"description": "Edge protection", "scope": "REGIONAL", "capacity": 250,
+					"visibility_config": [{"cloudwatch_metrics_enabled": true, "metric_name": "edge-waf-metric", "sampled_requests_enabled": true, "extra_nested": "drop-me"}]
+				}}]
 			},
 			{
 				"mode": "managed",
@@ -393,6 +327,18 @@ func TestEightNewlyAllowlistedTypesAttributesAndAnchors(t *testing.T) {
 			t.Fatalf("%s missing or incomplete anchors: %v", addr, f)
 		}
 	}
+	lbLogs := byAddr["aws_lb.edge"].Payload["attributes"].(map[string]any)["access_logs"].([]any)[0].(map[string]any)
+	if lbLogs["bucket"] != "edge-logs" || lbLogs["extra"] != nil {
+		t.Fatalf("aws_lb.edge access_logs = %#v, want bucket=edge-logs without extra", lbLogs)
+	}
+	apiTGAttrs := byAddr["aws_lb_target_group.api"].Payload["attributes"].(map[string]any)
+	if apiTGAttrs["port"] != json.Number("8080") || apiTGAttrs["vpc_id"] != "vpc-123" {
+		t.Fatalf("aws_lb_target_group.api attrs = %#v, want port=8080 and vpc_id=vpc-123", apiTGAttrs)
+	}
+	wafVis := byAddr["aws_wafv2_web_acl.edge_acl"].Payload["attributes"].(map[string]any)["visibility_config"].([]any)[0].(map[string]any)
+	if wafVis["metric_name"] != "edge-waf-metric" || wafVis["extra_nested"] != nil {
+		t.Fatalf("aws_wafv2_web_acl.edge_acl visibility_config = %#v, want metric_name without extra_nested", wafVis)
+	}
 }
 
 // TestDataAndMultiInstanceNewAllowlistedTypes proves data. prefix and
@@ -472,5 +418,62 @@ func TestDataAndMultiInstanceNewAllowlistedTypes(t *testing.T) {
 	}
 	if dataTGs != 2 || rules != 2 {
 		t.Fatalf("distinct multi-instance counts = (dataTGs=%d, rules=%d), want (2, 2)", dataTGs, rules)
+	}
+}
+
+// TestCompositeOnlyPrefixUnexpectedScalarFailsClosed proves non-nil scalar
+// values placed on composite-only allowlist prefixes redact fail-closed while
+// valid allowlisted leaf scalars, identity join keys, and nulls remain intact.
+func TestCompositeOnlyPrefixUnexpectedScalarFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	state := `{"serial":48,"lineage":"lin-scalar-prefix","resources":[
+		{"mode":"managed","type":"aws_opensearch_domain","name":"scalar_prefix","instances":[{"attributes":{
+			"arn":"arn:aws:es:us-east-1:123456789012:domain/scalar-es","id":"scalar-es","domain_name":"scalar-es",
+			"advanced_security_options":"unexpected-opensearch-scalar","encrypt_at_rest":null
+		}}]},
+		{"mode":"managed","type":"aws_autoscaling_group","name":"scalar_prefix","instances":[{"attributes":{
+			"arn":"arn:aws:autoscaling:us-east-1:123456789012:autoScalingGroup:1:autoScalingGroupName/scalar-asg",
+			"id":"scalar-asg","name":"scalar-asg","launch_template":"unexpected-lt-scalar"
+		}}]}
+	]}`
+
+	res, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
+		ObservedAt: testObservedAt(),
+		SourceURI:  "s3://state-bucket/scalar-prefix/terraform.tfstate",
+	})
+	if err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	assertHostAccepts(t, res)
+
+	rawAll, _ := json.Marshal(res.Facts)
+	for _, leaked := range []string{"unexpected-opensearch-scalar", "unexpected-lt-scalar"} {
+		if strings.Contains(string(rawAll), leaked) {
+			t.Fatalf("unexpected scalar on composite prefix leaked %q: %s", leaked, rawAll)
+		}
+	}
+	for i := range res.Facts {
+		fact := &res.Facts[i]
+		if fact.Kind != FactKindStateResource {
+			continue
+		}
+		attrs := fact.Payload["attributes"].(map[string]any)
+		switch fact.Payload["address"] {
+		case "aws_opensearch_domain.scalar_prefix":
+			if !IsRedactedValue(attrs["advanced_security_options"]) || !hasRedaction(fact, "attributes.advanced_security_options", ReasonUnknownProviderSchema) {
+				t.Fatalf("aws_opensearch_domain advanced_security_options = %#v, redactions = %+v", attrs["advanced_security_options"], fact.Redactions)
+			}
+			if attrs["domain_name"] != "scalar-es" || attrs["encrypt_at_rest"] != nil {
+				t.Fatalf("aws_opensearch_domain expected domain_name=scalar-es and encrypt_at_rest=nil, got %#v", attrs)
+			}
+		case "aws_autoscaling_group.scalar_prefix":
+			if !IsRedactedValue(attrs["launch_template"]) || !hasRedaction(fact, "attributes.launch_template", ReasonUnknownProviderSchema) {
+				t.Fatalf("aws_autoscaling_group launch_template = %#v, redactions = %+v", attrs["launch_template"], fact.Redactions)
+			}
+			if attrs["name"] != "scalar-asg" {
+				t.Fatalf("aws_autoscaling_group name = %#v, want scalar-asg", attrs["name"])
+			}
+		}
 	}
 }

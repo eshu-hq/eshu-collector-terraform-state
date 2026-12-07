@@ -182,7 +182,7 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 	if err := p.emitTagObservations(address, attributes, sensitiveAttrs); err != nil {
 		return err
 	}
-	if err := p.emitAppliedIncidentRoutingEvidence(resource, address, attributes); err != nil {
+	if err := p.emitAppliedIncidentRoutingEvidence(resource, address, attributes, sensitiveAttrs); err != nil {
 		return err
 	}
 	p.recordUncoveredResourceType(schemaType)

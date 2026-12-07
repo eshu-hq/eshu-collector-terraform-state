@@ -68,7 +68,7 @@ func (p *stateParser) redactsAnchor(
 		return true
 	}
 	source := "resources." + resourceAddress + ".attributes." + attributeKey
-	trust := p.classificationSchemaTrust(resourceType, attributeKey, true)
+	trust := p.classificationSchemaTrust(resourceType, attributeKey, true, true)
 	decision := p.options.RedactionRules.Classify(source, trust, FieldScalar)
 	return decision.Action != ActionPreserve
 }

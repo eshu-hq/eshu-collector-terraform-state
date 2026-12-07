@@ -137,19 +137,24 @@ func readSensitiveAttributePath(decoder *json.Decoder) (string, bool, error) {
 			truncated = true
 			continue
 		}
-		stepType, stepAttr, err := readSensitivePathStep(decoder)
+		step, err := readSensitivePathStep(decoder)
 		if err != nil {
 			return "", false, err
 		}
-		switch stepType {
+		switch step.stepType {
 		case "get_attr":
-			if stepAttr == "" {
+			if step.attrName == "" {
 				truncated = true
 			} else if !truncated {
-				segments = append(segments, stepAttr)
+				segments = append(segments, step.attrName)
 			}
 		case "index":
-			// Array/map index steps apply conservatively across all elements at this path.
+			// Only numeric (list/tuple) and composite (set-of-composites) index
+			// steps align with JSON arrays whose elements share dotPath; map,
+			// set(string), bool, and malformed index shapes truncate fail-closed.
+			if !step.indexSkippable {
+				truncated = true
+			}
 		default:
 			truncated = true
 		}
@@ -163,43 +168,152 @@ func readSensitiveAttributePath(decoder *json.Decoder) (string, bool, error) {
 	return strings.Join(segments, "."), false, nil
 }
 
-func readSensitivePathStep(decoder *json.Decoder) (stepType string, attrName string, err error) {
+type sensitivePathStep struct {
+	stepType       string
+	attrName       string
+	indexSkippable bool
+}
+
+func readSensitivePathStep(decoder *json.Decoder) (sensitivePathStep, error) {
+	var step sensitivePathStep
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
-			return "", "", fmt.Errorf("read terraform state sensitive_attributes step key: %w", err)
+			return sensitivePathStep{}, fmt.Errorf("read terraform state sensitive_attributes step key: %w", err)
 		}
 		key, isStr := keyToken.(string)
 		if !isStr {
-			return "", "", fmt.Errorf("terraform state sensitive_attributes step key must be a string")
+			return sensitivePathStep{}, fmt.Errorf("terraform state sensitive_attributes step key must be a string")
 		}
 		switch key {
 		case "type":
 			val, err := readString(decoder, "terraform state sensitive_attributes step type")
 			if err != nil {
-				return "", "", err
+				return sensitivePathStep{}, err
 			}
-			stepType = strings.TrimSpace(val)
+			step.stepType = strings.TrimSpace(val)
 		case "value":
-			val, scalar, err := readScalarOrSkip(decoder)
-			if err != nil {
-				return "", "", err
-			}
-			if scalar {
-				if s, isString := val.(string); isString {
-					attrName = strings.TrimSpace(s)
-				}
+			if err := readSensitiveStepValue(decoder, &step); err != nil {
+				return sensitivePathStep{}, err
 			}
 		default:
 			if err := skipValue(decoder); err != nil {
-				return "", "", err
+				return sensitivePathStep{}, err
 			}
 		}
 	}
 	if _, err := decoder.Token(); err != nil {
-		return "", "", fmt.Errorf("close terraform state sensitive_attributes step: %w", err)
+		return sensitivePathStep{}, fmt.Errorf("close terraform state sensitive_attributes step: %w", err)
 	}
-	return stepType, attrName, nil
+	return step, nil
+}
+
+func readSensitiveStepValue(decoder *json.Decoder, step *sensitivePathStep) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return fmt.Errorf("read terraform state sensitive_attributes step value: %w", err)
+	}
+	switch typed := token.(type) {
+	case string:
+		step.attrName = strings.TrimSpace(typed)
+		step.indexSkippable = false
+		return nil
+	case json.Delim:
+		if typed == '{' {
+			skippable, err := readSensitiveIndexValueSkippable(decoder)
+			if err != nil {
+				return err
+			}
+			step.indexSkippable = skippable
+			return nil
+		}
+		step.indexSkippable = false
+		return skipNested(decoder, typed)
+	default:
+		step.indexSkippable = false
+		return nil
+	}
+}
+
+func readSensitiveIndexValueSkippable(decoder *json.Decoder) (bool, error) {
+	skippable := false
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return false, fmt.Errorf("read terraform state sensitive_attributes index key: %w", err)
+		}
+		key, isStr := keyToken.(string)
+		if !isStr {
+			return false, fmt.Errorf("terraform state sensitive_attributes index key must be a string")
+		}
+		if key != "type" {
+			if err := skipValue(decoder); err != nil {
+				return false, err
+			}
+			continue
+		}
+		typeToken, err := decoder.Token()
+		if err != nil {
+			return false, fmt.Errorf("read terraform state sensitive_attributes index type: %w", err)
+		}
+		switch typed := typeToken.(type) {
+		case string:
+			skippable = strings.TrimSpace(typed) == "number"
+		case json.Delim:
+			if typed == '[' {
+				composite, err := readCompositeCTYTypeArray(decoder)
+				if err != nil {
+					return false, err
+				}
+				skippable = composite
+			} else {
+				if err := skipNested(decoder, typed); err != nil {
+					return false, err
+				}
+				skippable = false
+			}
+		default:
+			skippable = false
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return false, fmt.Errorf("close terraform state sensitive_attributes index value: %w", err)
+	}
+	return skippable, nil
+}
+
+func readCompositeCTYTypeArray(decoder *json.Decoder) (bool, error) {
+	valid := false
+	if decoder.More() {
+		first, err := decoder.Token()
+		if err != nil {
+			return false, fmt.Errorf("read terraform state sensitive_attributes index type: %w", err)
+		}
+		if delim, isDelim := first.(json.Delim); isDelim {
+			if err := skipNested(decoder, delim); err != nil {
+				return false, err
+			}
+		} else if kind, ok := first.(string); ok {
+			switch strings.TrimSpace(kind) {
+			case "object", "list", "tuple", "set", "map":
+				valid = true
+			}
+		}
+		for decoder.More() {
+			if err := skipValue(decoder); err != nil {
+				return false, err
+			}
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return false, fmt.Errorf("close terraform state sensitive_attributes index type: %w", err)
+	}
+	return valid, nil
+}
+
+func (p *stateParser) appendFactRedaction(factRedactions *[]sdk.Redaction, field string, reason string) {
+	p.recordRedaction(reason)
+	*factRedactions = append(*factRedactions, sdk.Redaction{Field: field, Reason: reason})
 }
 
 // pruneAllowlistedComposite filters a walked composite attribute down to only
@@ -216,11 +330,7 @@ func (p *stateParser) pruneAllowlistedComposite(
 	factRedactions *[]sdk.Redaction,
 ) (any, bool) {
 	if sensitiveAttrs.IsSensitive(dotPath) {
-		p.recordRedaction(ReasonKnownSensitiveKey)
-		*factRedactions = append(*factRedactions, sdk.Redaction{
-			Field:  attrPath,
-			Reason: ReasonKnownSensitiveKey,
-		})
+		p.appendFactRedaction(factRedactions, attrPath, ReasonKnownSensitiveKey)
 		return nil, false
 	}
 
@@ -245,22 +355,14 @@ func (p *stateParser) pruneAllowlistedComposite(
 			isPrefix := filter.IsAllowedPathPrefix(resourceType, childDotPath)
 			if !isLeaf && !isPrefix {
 				if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) || p.options.RedactionRules.isSensitiveSource(childSourcePath) {
-					p.recordRedaction(ReasonKnownSensitiveKey)
-					*factRedactions = append(*factRedactions, sdk.Redaction{
-						Field:  childAttrPath,
-						Reason: ReasonKnownSensitiveKey,
-					})
+					p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
 				} else {
 					p.recordSensitiveInDroppedSubtree(child, childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions)
 				}
 				continue
 			}
 			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) {
-				p.recordRedaction(ReasonKnownSensitiveKey)
-				*factRedactions = append(*factRedactions, sdk.Redaction{
-					Field:  childAttrPath,
-					Reason: ReasonKnownSensitiveKey,
-				})
+				p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
 				continue
 			}
 			pruned, keep := p.pruneAllowlistedComposite(
@@ -337,18 +439,10 @@ func (p *stateParser) classifyLeafScalar(
 	decision := p.options.RedactionRules.Classify(sourcePath, SchemaKnown, FieldScalar)
 	switch decision.Action {
 	case ActionRedact:
-		p.recordRedaction(decision.Reason)
-		*factRedactions = append(*factRedactions, sdk.Redaction{
-			Field:  attrPath,
-			Reason: decision.Reason,
-		})
+		p.appendFactRedaction(factRedactions, attrPath, decision.Reason)
 		return redactionMap(RedactScalar(value, decision.Reason, decision.Source, p.options.RedactionKey)), true
 	case ActionDrop:
-		p.recordRedaction(decision.Reason)
-		*factRedactions = append(*factRedactions, sdk.Redaction{
-			Field:  attrPath,
-			Reason: decision.Reason,
-		})
+		p.appendFactRedaction(factRedactions, attrPath, decision.Reason)
 		return nil, false
 	default:
 		return value, true
@@ -364,11 +458,7 @@ func (p *stateParser) recordSensitiveInDroppedSubtree(
 	factRedactions *[]sdk.Redaction,
 ) {
 	if sensitiveAttrs.IsSensitive(dotPath) {
-		p.recordRedaction(ReasonKnownSensitiveKey)
-		*factRedactions = append(*factRedactions, sdk.Redaction{
-			Field:  attrPath,
-			Reason: ReasonKnownSensitiveKey,
-		})
+		p.appendFactRedaction(factRedactions, attrPath, ReasonKnownSensitiveKey)
 		return
 	}
 	switch typed := value.(type) {
@@ -383,11 +473,7 @@ func (p *stateParser) recordSensitiveInDroppedSubtree(
 			childSourcePath := sourcePath + "." + key
 			childAttrPath := attrPath + "." + key
 			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) || p.options.RedactionRules.isSensitiveSource(childSourcePath) {
-				p.recordRedaction(ReasonKnownSensitiveKey)
-				*factRedactions = append(*factRedactions, sdk.Redaction{
-					Field:  childAttrPath,
-					Reason: ReasonKnownSensitiveKey,
-				})
+				p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
 				continue
 			}
 			p.recordSensitiveInDroppedSubtree(typed[key], childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions)

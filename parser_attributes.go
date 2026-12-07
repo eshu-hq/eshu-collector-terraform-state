@@ -209,7 +209,7 @@ func (p *stateParser) classifyAttribute(
 	default:
 		decision = p.options.RedactionRules.Classify(
 			source,
-			p.classificationSchemaTrust(resourceType, attribute.Key, attribute.Scalar),
+			p.classificationSchemaTrust(resourceType, attribute.Key, attribute.Scalar, attribute.Value != nil),
 			kind,
 		)
 	}
