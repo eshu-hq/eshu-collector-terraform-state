@@ -13,85 +13,105 @@ import (
 )
 
 const liveStateFixture = `{
+	"format_version": "1.0",
+	"terraform_version": "1.9.8",
+	"serial": 17,
+	"lineage": "lin-123",
 	"resources": [
-		{"mode": "managed", "type": "aws_s3_bucket", "name": "state", "instances": [{"attributes": {"bucket": "bg-ops-qa-terraform-state", "acl": "private", "secret_token": "hunter2"}}]},
-		{"mode": "data", "type": "aws_ami", "name": "base", "module": "module.vpc", "instances": []},
-		{"type": "", "name": "broken", "instances": []}
+		{
+			"mode": "managed",
+			"type": "aws_s3_bucket",
+			"name": "state",
+			"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances": [{
+				"attributes": {
+					"arn": "arn:aws:s3:::bg-ops-qa-terraform-state",
+					"bucket": "bg-ops-qa-terraform-state",
+					"acl": "private",
+					"secret_token": "hunter2"
+				}
+			}]
+		},
+		{
+			"mode": "data",
+			"type": "aws_ami",
+			"name": "base",
+			"module": "module.vpc",
+			"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+			"instances": [{"attributes": {"id": "ami-12345", "name": "base-ami"}}]
+		}
 	],
 	"outputs": {"db_password": {"value": "hunter3", "sensitive": true}}
 }`
 
-// TestReportForStateEmitsAllowlistOnly proves the state projection carries
-// addresses, types, and modes plus only contracts-allowlisted attribute
-// leaves (here: the s3 acl), while no secret or non-allowlisted value (the
-// hunter2/hunter3/secret_token markers, the bucket name) reaches any record
-// payload.
-func TestReportForStateEmitsAllowlistOnly(t *testing.T) {
+// TestCollectRedactsSecretsAndPreservesJoinKeys proves streaming collection
+// emits schema-covered attributes, preserves arn/id/name join keys, redacts
+// unknown scalars without leaking secrets, and fails on malformed JSON.
+func TestCollectRedactsSecretsAndPreservesJoinKeys(t *testing.T) {
 	t.Parallel()
 
-	report, err := ReportForState("s3://b/k", []byte(liveStateFixture))
+	result, err := Collect(liveTestClaim(), strings.NewReader(liveStateFixture), CollectOptions{
+		ObservedAt:  time.Now().UTC(),
+		SourceURI:   "s3://b/k",
+		BackendKind: BackendS3,
+		Locator:     "s3://b/k",
+	})
 	if err != nil {
-		t.Fatalf("ReportForState error = %v", err)
+		t.Fatalf("Collect error = %v", err)
 	}
-	if len(report.Records) != 2 {
-		t.Fatalf("records = %+v, want the two well-formed resources", report.Records)
-	}
-	encoded, err := json.Marshal(report.Records)
-	if err != nil {
-		t.Fatalf("json.Marshal error = %v", err)
-	}
-	for _, secret := range []string{"hunter2", "hunter3", "db_password", "secret_token", "bg-ops-qa-terraform-state"} {
-		if strings.Contains(string(encoded), secret) {
-			t.Fatalf("record payloads leak %q: %s", secret, encoded)
+	assertHostAccepts(t, result)
+
+	for _, fact := range result.Facts {
+		encoded, err := json.Marshal(fact.Payload)
+		if err != nil {
+			t.Fatalf("json.Marshal error = %v", err)
+		}
+		for _, secret := range []string{"hunter2", "hunter3", "secret_token"} {
+			if strings.Contains(string(encoded), secret) {
+				t.Fatalf("fact payload %q leaks %q: %s", fact.Kind, secret, encoded)
+			}
 		}
 	}
-	byID := map[string]Record{}
-	for _, record := range report.Records {
-		byID[record.ID] = record
-	}
-	managed := byID["aws_s3_bucket.state"]
-	if managed.Name != "aws_s3_bucket" || managed.Detail != "managed" {
-		t.Fatalf("managed record = %+v, want type name and managed detail", managed)
-	}
-	if acl, ok := managed.Attributes["acl"]; !ok || acl != "private" {
-		t.Fatalf("managed attributes = %#v, want exactly the allowlisted acl", managed.Attributes)
-	}
-	if len(managed.Attributes) != 1 {
-		t.Fatalf("managed attributes = %#v, want only the acl leaf", managed.Attributes)
-	}
-	data := byID["module.vpc.aws_ami.base"]
-	if data.Name != "aws_ami" || data.Detail != "data" {
-		t.Fatalf("data record = %+v, want module address and data detail", data)
-	}
-	if _, err := ReportForState("s3://b/k", []byte("{nope")); err == nil {
-		t.Fatal("ReportForState(invalid JSON) error = nil, want failure")
-	}
-}
 
-// TestReportForStateCapturesSerialAndLineage proves the state revision
-// identity reaches the report: the host requires it in the generation
-// freshness hint, and multi-state merges join per-state pairs.
-func TestReportForStateCapturesSerialAndLineage(t *testing.T) {
-	t.Parallel()
-
-	report, err := ReportForState("s3://b/k", []byte(`{"serial": 17, "lineage": "lin-123", "resources": []}`))
-	if err != nil {
-		t.Fatalf("ReportForState error = %v", err)
+	byAddress := map[string]map[string]any{}
+	for _, fact := range result.Facts {
+		if fact.Kind == FactKindStateResource {
+			byAddress[fact.Payload["address"].(string)] = fact.Payload
+		}
 	}
-	if report.Serial != 17 || report.Lineage != "lin-123" {
-		t.Fatalf("identity = (%d, %q), want (17, lin-123)", report.Serial, report.Lineage)
+	managedAttrs := byAddress["aws_s3_bucket.state"]["attributes"].(map[string]any)
+	if managedAttrs["acl"] != "private" {
+		t.Fatalf("managed attributes[acl] = %#v, want private", managedAttrs["acl"])
+	}
+	if managedAttrs["arn"] != "arn:aws:s3:::bg-ops-qa-terraform-state" {
+		t.Fatalf("managed attributes[arn] = %#v, want raw arn", managedAttrs["arn"])
+	}
+	if !IsRedactedValue(managedAttrs["bucket"]) {
+		t.Fatalf("managed attributes[bucket] = %#v, want redacted marker", managedAttrs["bucket"])
+	}
+	dataAttrs := byAddress["module.vpc.data.aws_ami.base"]["attributes"].(map[string]any)
+	if dataAttrs["id"] != "ami-12345" || dataAttrs["name"] != "base-ami" {
+		t.Fatalf("data attributes = %#v, want raw id and name", dataAttrs)
+	}
+
+	if _, err := Collect(liveTestClaim(), strings.NewReader("{nope"), CollectOptions{
+		ObservedAt: time.Now().UTC(),
+		SourceURI:  "s3://b/k",
+	}); err == nil {
+		t.Fatal("Collect(invalid JSON) error = nil, want failure")
 	}
 }
 
 // TestCollectStampsLineageSerialHint proves a single-state complete result
-// carries the in-tree `lineage=<uuid> serial=<n>` freshness shape the host
-// requires on every committed terraform-state claim.
+// carries the `lineage=<uuid> serial=<n>` freshness shape required by the host.
 func TestCollectStampsLineageSerialHint(t *testing.T) {
 	t.Parallel()
 
-	report := Report{GeneratedAt: time.Now().UTC(), Source: "s3://b/k", Serial: 17, Lineage: "lin-123"}
-	report.Records = append(report.Records, Record{ID: "aws_s3_bucket.one", Name: "aws_s3_bucket", Detail: "managed"})
-	result, err := Collect(liveTestClaim(), report, CollectOptions{ObservedAt: time.Now().UTC(), SourceURI: "s3://b/k"})
+	state := `{"serial": 17, "lineage": "lin-123", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
+	result, err := Collect(liveTestClaim(), strings.NewReader(state), CollectOptions{
+		ObservedAt: time.Now().UTC(),
+		SourceURI:  "s3://b/k",
+	})
 	if err != nil {
 		t.Fatalf("Collect error = %v", err)
 	}

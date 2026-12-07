@@ -6,16 +6,25 @@ package collector
 import "strings"
 
 var hardSensitiveStateAttributes = map[string]map[string]struct{}{
+	"aws_batch_job_definition": {
+		"container_properties": {},
+	},
 	"aws_cloudwatch_event_target": {
 		"input":             {},
 		"input_path":        {},
 		"input_transformer": {},
+	},
+	"aws_ecs_task_definition": {
+		"container_definitions": {},
 	},
 	"aws_iam_policy": {
 		"policy": {},
 	},
 	"aws_lambda_function": {
 		"environment": {},
+	},
+	"aws_launch_template": {
+		"user_data": {},
 	},
 	"aws_sns_topic_subscription": {
 		"endpoint": {},
@@ -37,13 +46,25 @@ var hardSensitiveStateAttributes = map[string]map[string]struct{}{
 		"secret":         {},
 		"webhook_secret": {},
 	},
+	"terraform_remote_state": {
+		"config":  {},
+		"outputs": {},
+	},
 }
 
 func isHardSensitiveStateAttribute(resourceType string, attributeKey string) bool {
-	attributes, ok := hardSensitiveStateAttributes[strings.TrimSpace(resourceType)]
-	if !ok {
-		return false
+	trimmedType := strings.TrimSpace(resourceType)
+	trimmedKey := strings.TrimSpace(attributeKey)
+	if attributes, ok := hardSensitiveStateAttributes[trimmedType]; ok {
+		if _, found := attributes[trimmedKey]; found {
+			return true
+		}
 	}
-	_, ok = attributes[strings.TrimSpace(attributeKey)]
-	return ok
+	if baseType, ok := strings.CutPrefix(trimmedType, "data."); ok {
+		if attributes, ok := hardSensitiveStateAttributes[baseType]; ok {
+			_, found := attributes[trimmedKey]
+			return found
+		}
+	}
+	return false
 }

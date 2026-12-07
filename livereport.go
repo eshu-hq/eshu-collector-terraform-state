@@ -14,98 +14,42 @@ import (
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/factschema"
+	tfstatev1 "github.com/eshu-hq/eshu-sdk/factschema/terraformstate/v1"
 )
 
-// liveRetryAfterSeconds bounds the host retry for a transient source
-// failure before the next claim attempt re-reads the object.
-const liveRetryAfterSeconds = 30
+const (
+	// liveRetryAfterSeconds bounds the host retry for a transient source failure.
+	liveRetryAfterSeconds = 30
+	// maxLiveCandidates caps discovery resolution to avoid unbounded bucket scans.
+	maxLiveCandidates = 128
+	// liveEmptySourceURI names the credential-free locator for an empty discovery listing.
+	liveEmptySourceURI = "live:discovery"
+)
 
-// maxLiveCandidates caps one claim's exact candidate set. A listing that
-// resolves past the cap fails closed instead of fanning one claim out
-// across an unbounded bucket.
-const maxLiveCandidates = 128
-
-// liveEmptySourceURI is the credential-free source URI for a claim whose
-// discovery resolved zero keys: an authoritative empty observation, not a
-// missing source.
-const liveEmptySourceURI = "live:discovery"
-
-// liveStateResource is the identity-only projection of one Terraform state
-// resource. Attribute values are deliberately absent: without the ported
-// redaction engine every value is unshareable, so the satellite emits
-// addresses, types, and modes (join keys) and leaves attribute emission to
-// the full parser port.
-type liveStateResource struct {
-	Mode      string `json:"mode"`
-	Type      string `json:"type"`
-	Name      string `json:"name"`
-	Module    string `json:"module"`
-	Instances []any  `json:"instances"`
-}
-
-// ReportForState builds the placeholder Report for one fetched state
-// document. One record per resource carries its address as the stable ID,
-// its type as the name, and its mode as detail; attribute emission is
-// allowlist-only (driftAttributes), so no non-allowlisted value — and no
-// secret — can flow through this path by construction.
-func ReportForState(locator string, body []byte) (Report, error) {
-	var document struct {
-		Serial    int64               `json:"serial"`
-		Lineage   string              `json:"lineage"`
-		Resources []liveStateResource `json:"resources"`
-	}
-	if err := json.Unmarshal(body, &document); err != nil {
-		return Report{}, fmt.Errorf("decode state document: %w", err)
-	}
-	report := Report{GeneratedAt: time.Now().UTC(), Source: locator, Serial: document.Serial, Lineage: document.Lineage}
-	for _, resource := range document.Resources {
-		address := liveResourceAddress(resource)
-		if address == "" {
-			continue
-		}
-		detail := strings.TrimSpace(resource.Mode)
-		if detail == "" {
-			detail = "managed"
-		}
-		report.Records = append(report.Records, Record{
-			ID:         address,
-			Name:       strings.TrimSpace(resource.Type),
-			Detail:     detail,
-			Attributes: driftAttributes(resource.Type, firstInstanceAttributes(resource.Instances)),
-		})
-	}
-	return report, nil
-}
-
-func liveResourceAddress(resource liveStateResource) string {
-	resourceType := strings.TrimSpace(resource.Type)
-	name := strings.TrimSpace(resource.Name)
-	if resourceType == "" || name == "" {
-		return ""
-	}
-	address := resourceType + "." + name
-	if module := strings.TrimSpace(resource.Module); module != "" {
-		address = strings.TrimSuffix(module, ".") + "." + address
-	}
-	return address
-}
-
-// CollectLive resolves discovery against target scopes, fetches every
-// candidate through the reader, and folds each state into the existing
-// Collect contract. It mirrors the tempo Handler shape: parse first (done
-// by the caller), collect here, and return the SDK result the host
-// validates and commits. Per-candidate outcomes merge by severity
-// (terminal above retryable above partial above complete above unchanged)
-// so one unreadable object degrades the claim instead of failing it, while
-// a transient source releases the claim for a bounded retry.
+// CollectLive resolves discovery against target scopes for a single Terraform
+// state snapshot claim, fetches that state object, and streams it through the
+// full redaction-safe tfstatev1 parser.
 func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader SourceReader, opts CollectOptions) (sdk.Result, error) {
 	observedAt := opts.ObservedAt.UTC()
 	if observedAt.IsZero() {
 		observedAt = time.Now().UTC()
 	}
+	limits := resolveLimits(opts.Limits)
+	if !claim.Deadline.IsZero() && observedAt.After(claim.Deadline) {
+		return terminalResult(claim, observedAt, "claim-deadline-exceeded"), nil
+	}
 	if reader == nil {
 		return sdk.Result{}, fmt.Errorf("live state reader must not be nil")
 	}
+	if opts.SchemaResolver == nil {
+		resolver, err := defaultSchemaResolver()
+		if err != nil {
+			return sdk.Result{}, err
+		}
+		opts.SchemaResolver = resolver
+	}
+
 	exact, listings, err := ResolveLiveCandidates(live)
 	if err != nil {
 		return sdk.Result{}, err
@@ -114,37 +58,102 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 	if err != nil {
 		return sdk.Result{}, err
 	}
-	// S3 listings arrive in bucket order, which is not a stable contract.
-	// Sort by candidate identity so per-state collection — and the
-	// first-seen winner in mergeLiveResults — is deterministic across
-	// retries of the same claim.
 	sort.Slice(candidates, func(i, j int) bool {
 		return liveCandidateKey(candidates[i]) < liveCandidateKey(candidates[j])
 	})
+
 	if len(candidates) == 0 {
-		return Collect(claim, Report{GeneratedAt: observedAt, Source: liveEmptySourceURI}, CollectOptions{
-			ObservedAt:     observedAt,
-			SourceURI:      liveEmptySourceURI,
-			PreviousDigest: opts.PreviousDigest,
-			Limits:         opts.Limits,
+		return emptyDiscoverySnapshotResult(claim, observedAt, limits)
+	}
+
+	selected, err := selectSingleLiveCandidate(claim, candidates)
+	if err != nil {
+		return sdk.Result{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return sdk.Result{}, err
+	}
+	return collectLiveCandidate(ctx, claim, selected, reader, opts, observedAt, limits)
+}
+
+func selectSingleLiveCandidate(claim sdk.Claim, candidates []DiscoveryCandidate) (DiscoveryCandidate, error) {
+	if strings.HasPrefix(claim.Scope.ID, "state_snapshot:") {
+		var matched []DiscoveryCandidate
+		for _, candidate := range candidates {
+			scopeID := "state_snapshot:" + normalizedBackendKind(candidate.State.BackendKind) + ":" + ScopeLocatorHash(candidate.State.BackendKind, candidate.State.Locator)
+			if scopeID == claim.Scope.ID {
+				matched = append(matched, candidate)
+			}
+		}
+		if len(matched) == 0 {
+			return DiscoveryCandidate{}, fmt.Errorf("state snapshot scope %q matched no discovered candidate", claim.Scope.ID)
+		}
+		if len(matched) > 1 {
+			return DiscoveryCandidate{}, fmt.Errorf("state snapshot scope %q matched %d candidates; single-state execution cannot merge multiple versions", claim.Scope.ID, len(matched))
+		}
+		return matched[0], nil
+	}
+	if len(candidates) > 1 {
+		return DiscoveryCandidate{}, fmt.Errorf("single-state claim resolved %d candidates; multi-state fan-in merge is not supported", len(candidates))
+	}
+	return candidates[0], nil
+}
+
+func emptyDiscoverySnapshotResult(claim sdk.Claim, observedAt time.Time, limits ResourceUse) (sdk.Result, error) {
+	source := StateKey{BackendKind: BackendS3, Locator: liveEmptySourceURI}
+	locatorHash := ScopeLocatorHash(source.BackendKind, source.Locator)
+	payload := map[string]any{
+		"lineage":           "",
+		"serial":            int64(0),
+		"backend_kind":      normalizedBackendKind(source.BackendKind),
+		"locator_hash":      locatorHash,
+		"format_version":    "",
+		"terraform_version": "",
+		"source_size_bytes": int64(0),
+	}
+	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
+		return factschema.EncodeTerraformStateSnapshot(tfstatev1.Snapshot{
+			Lineage:          stringPtr(""),
+			Serial:           int64Ptr(0),
+			BackendKind:      stringPtr(normalizedBackendKind(source.BackendKind)),
+			LocatorHash:      stringPtr(locatorHash),
+			FormatVersion:    stringPtr(""),
+			TerraformVersion: stringPtr(""),
+			SourceSizeBytes:  int64Ptr(0),
 		})
+	})
+	if encoded, err := json.Marshal(payload); err != nil || len(encoded) > limits.MaxPayloadBytes {
+		return terminalResult(claim, observedAt, "payload-budget-exceeded"), nil
 	}
-	results := make([]sdk.Result, 0, len(candidates))
-	for _, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return sdk.Result{}, err
-		}
-		result, retryable, err := collectLiveCandidate(ctx, claim, candidate, reader, opts, observedAt)
-		if err != nil {
-			return sdk.Result{}, err
-		}
-		if retryable != nil {
-			results = append(results, *retryable)
-			continue
-		}
-		results = append(results, result)
+	if 1 > limits.MaxRecordsPerClaim {
+		return terminalResult(claim, observedAt, "record-budget-exceeded"), nil
 	}
-	return mergeLiveResults(results, claim, observedAt), nil
+
+	stableKey := FactKindStateSnapshot + ":snapshot"
+	fact := sdk.Fact{
+		Kind:             FactKindStateSnapshot,
+		SchemaVersion:    factSchemaV1,
+		StableKey:        stableKey,
+		SourceConfidence: sdk.SourceConfidenceObserved,
+		ObservedAt:       observedAt,
+		SourceRef: sdk.SourceRef{
+			SourceSystem: SourceSystem,
+			ScopeID:      claim.Scope.ID,
+			GenerationID: claim.GenerationID,
+			FactKey:      stableKey,
+			URI:          sourceURI(source),
+			RecordID:     locatorHash,
+		},
+		Payload: payload,
+	}
+	return sdk.Result{
+		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
+		State:           sdk.ResultComplete,
+		Claim:           claim,
+		Generation:      sdk.Generation{ID: claim.GenerationID, ObservedAt: observedAt, FreshnessHint: "states=0"},
+		Facts:           []sdk.Fact{fact},
+		Statuses:        []sdk.Status{{Class: sdk.StatusComplete, FactCount: 1}},
+	}, nil
 }
 
 func listLiveCandidates(
@@ -209,42 +218,128 @@ func collectLiveCandidate(
 	reader SourceReader,
 	opts CollectOptions,
 	observedAt time.Time,
-) (sdk.Result, *sdk.Result, error) {
-	bucket, key := splitS3Locator(candidate.State.Locator)
-	candidateOpts := CollectOptions{
-		ObservedAt:     observedAt,
-		SourceURI:      candidate.State.Locator,
-		PreviousDigest: opts.PreviousDigest,
-		Limits:         opts.Limits,
-	}
+	limits ResourceUse,
+) (sdk.Result, error) {
 	if candidate.State.BackendKind != BackendS3 {
-		return sdk.Result{}, nil, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
+		return sdk.Result{}, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
 	}
+	bucket, key := splitS3Locator(candidate.State.Locator)
 	object, err := reader.GetObject(ctx, bucket, key, candidate.Region)
 	if err != nil {
 		switch {
 		case isStateMissing(err):
-			partial, partialErr := CollectPartial(claim, Report{GeneratedAt: observedAt, Source: candidate.State.Locator}, candidateOpts, "state-missing")
-			return partial, nil, partialErr
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_missing", "s3_not_found")
 		case isStateTooLarge(err):
-			partial, partialErr := CollectPartial(claim, Report{GeneratedAt: observedAt, Source: candidate.State.Locator}, candidateOpts, "state-too-large")
-			return partial, nil, partialErr
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit")
 		case isStateTransient(err):
-			retryable := CollectRetryable(claim, observedAt, liveRetryAfterSeconds)
-			return sdk.Result{}, &retryable, nil
+			return CollectRetryable(claim, observedAt, liveRetryAfterSeconds), nil
 		default:
-			return sdk.Result{}, nil, err
+			return sdk.Result{}, err
 		}
 	}
-	report, err := ReportForState(candidate.State.Locator, object.Body)
-	if err != nil {
-		return sdk.Result{}, nil, err
+	if int64(len(object.Body)) > maxLiveStateBytes {
+		return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit")
 	}
-	result, err := Collect(claim, report, candidateOpts)
-	if err != nil {
-		return sdk.Result{}, nil, err
+
+	candidateOpts := CollectOptions{
+		ObservedAt:     observedAt,
+		SourceURI:      candidate.State.Locator,
+		PreviousDigest: opts.PreviousDigest,
+		BackendKind:    candidate.State.BackendKind,
+		Locator:        candidate.State.Locator,
+		ETag:           object.ETag,
+		SizeBytes:      int64(len(object.Body)),
+		RedactionKey:   opts.RedactionKey,
+		RedactionRules: opts.RedactionRules,
+		SchemaResolver: opts.SchemaResolver,
+		SourceWarnings: opts.SourceWarnings,
+		Limits:         limits,
 	}
-	return result, nil, nil
+	result, err := Collect(claim, bytes.NewReader(object.Body), candidateOpts)
+	if err != nil {
+		if errors.Is(err, ErrStateMissingIdentity) {
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindMissingIdentity, ReasonMissingLineage)
+		}
+		return sdk.Result{}, err
+	}
+	return result, nil
+}
+
+// MissingIdentityPartialResult builds a ResultPartial carrying a classified
+// blocking terraform_state_warning for a state document that lacks a non-blank
+// lineage, without emitting an empty-identity snapshot fact.
+func MissingIdentityPartialResult(claim sdk.Claim, opts CollectOptions) (sdk.Result, error) {
+	observedAt := opts.ObservedAt.UTC()
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+	limits := resolveLimits(opts.Limits)
+	if !claim.Deadline.IsZero() && observedAt.After(claim.Deadline) {
+		return terminalResult(claim, observedAt, "claim-deadline-exceeded"), nil
+	}
+	return liveWarningPartialResult(
+		claim,
+		resolveCollectStateKey(opts),
+		observedAt,
+		limits,
+		WarningKindMissingIdentity,
+		ReasonMissingLineage,
+	)
+}
+
+func liveWarningPartialResult(
+	claim sdk.Claim,
+	source StateKey,
+	observedAt time.Time,
+	limits ResourceUse,
+	warningKind string,
+	reason string,
+) (sdk.Result, error) {
+	safeSource := sourceURI(source)
+	payload := buildWarningPayloadMap(warningPayload{
+		WarningKind: warningKind,
+		Reason:      reason,
+		Source:      safeSource,
+	})
+	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
+		return factschema.EncodeTerraformStateWarning(tfstatev1.Warning{
+			WarningKind:   warningKind,
+			Reason:        reason,
+			Source:        safeSource,
+			Severity:      optionalStringPtr(payloadString(payload, "severity")),
+			Actionability: optionalStringPtr(payloadString(payload, "actionability")),
+		})
+	})
+	if encoded, err := json.Marshal(payload); err != nil || len(encoded) > limits.MaxPayloadBytes {
+		return terminalResult(claim, observedAt, "payload-budget-exceeded"), nil
+	}
+	if 1 > limits.MaxRecordsPerClaim {
+		return terminalResult(claim, observedAt, "record-budget-exceeded"), nil
+	}
+	warningKey := FactKindStateWarning + ":warning:" + warningKind + ":" + safeSource + ":" + reason
+	return sdk.Result{
+		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
+		State:           sdk.ResultPartial,
+		Claim:           claim,
+		Generation:      sdk.Generation{ID: claim.GenerationID, ObservedAt: observedAt, FreshnessHint: "states=0"},
+		Facts: []sdk.Fact{{
+			Kind:             FactKindStateWarning,
+			SchemaVersion:    factSchemaV1,
+			StableKey:        warningKey,
+			SourceConfidence: sdk.SourceConfidenceObserved,
+			ObservedAt:       observedAt,
+			SourceRef: sdk.SourceRef{
+				SourceSystem: SourceSystem,
+				ScopeID:      claim.Scope.ID,
+				GenerationID: claim.GenerationID,
+				FactKey:      warningKey,
+				URI:          safeSource,
+				RecordID:     safeSource,
+			},
+			Payload: payload,
+		}},
+		Statuses: []sdk.Status{{Class: sdk.StatusWarning, Partial: true, WarningCount: 1, FactCount: 1}},
+	}, nil
 }
 
 func splitS3Locator(locator string) (string, string) {
@@ -263,208 +358,4 @@ func isStateTooLarge(err error) bool {
 
 func isStateTransient(err error) bool {
 	return errors.Is(err, ErrStateTransient)
-}
-
-// mergeLiveResults folds per-candidate results into one claim result by
-// severity: terminal wins over retryable, retryable over partial, partial
-// over complete, complete over unchanged. Facts and statuses concatenate;
-// the generation carries the claim ID at the claim observation time.
-func mergeLiveResults(results []sdk.Result, claim sdk.Claim, observedAt time.Time) sdk.Result {
-	merged := sdk.Result{
-		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
-		State:           sdk.ResultUnchanged,
-		Claim:           claim,
-		Generation:      sdk.Generation{ID: claim.GenerationID, ObservedAt: observedAt},
-	}
-	hints := make([]string, 0, len(results))
-	rank := map[sdk.ResultState]int{
-		sdk.ResultUnchanged: 0,
-		sdk.ResultComplete:  1,
-		sdk.ResultPartial:   2,
-		sdk.ResultRetryable: 3,
-		sdk.ResultTerminal:  4,
-	}
-	for _, result := range results {
-		merged.Facts = append(merged.Facts, result.Facts...)
-		merged.Statuses = append(merged.Statuses, result.Statuses...)
-		if rank[result.State] > rank[merged.State] {
-			merged.State = result.State
-		}
-		if hint := strings.TrimSpace(result.Generation.FreshnessHint); hint != "" {
-			duplicate := false
-			for _, seen := range hints {
-				if seen == hint {
-					duplicate = true
-					break
-				}
-			}
-			if !duplicate {
-				hints = append(hints, hint)
-			}
-		}
-	}
-	merged.Generation.FreshnessHint = combineFreshnessHints(hints, merged.State)
-	if merged.State == sdk.ResultTerminal || merged.State == sdk.ResultRetryable {
-		// Terminal and retryable results must not include facts, and
-		// their failure statuses carry the retry/budget signal the host
-		// acts on. A higher-severity candidate never merges facts from
-		// complete siblings: keep the first winner at the merged
-		// severity (candidates arrive in locator order, so this is
-		// deterministic) with its failure statuses intact.
-		for _, result := range results {
-			if result.State == merged.State {
-				merged.Facts = nil
-				merged.Statuses = result.Statuses
-				merged.Generation.FreshnessHint = ""
-				return merged
-			}
-		}
-	}
-	merged.Facts, merged.Statuses, merged.State = dedupeMergedFacts(merged.Facts, merged.Statuses, merged.State, claim, observedAt)
-	return merged
-}
-
-// combineFreshnessHints folds per-candidate generation hints into the merged
-// generation hint. One distinct hint passes through untouched, so
-// single-state claims keep the in-tree `lineage=<uuid> serial=<n>` shape.
-// Several states join in candidate (locator) order. The `unchanged-digest`
-// token only describes an unchanged claim: emitting facts alongside one
-// would contradict the result state, so a merged result that commits facts
-// drops it in favor of the identity hints.
-func combineFreshnessHints(hints []string, state sdk.ResultState) string {
-	if state == sdk.ResultUnchanged {
-		return strings.Join(hints, " ")
-	}
-	kept := make([]string, 0, len(hints))
-	for _, hint := range hints {
-		if hint != "unchanged-digest" {
-			kept = append(kept, hint)
-		}
-	}
-	return strings.Join(kept, " ")
-}
-
-// dedupeMergedFacts collapses facts sharing one (kind, stable key) across
-// state candidates. The host rejects any repeated stable key with
-// invalid_result (eshu-hq/eshu#8868), and a bucket listing fans one claim
-// out over every state in the bucket, so bare addresses that recur across
-// states — such as a data-read default VPC — would otherwise fail the whole
-// claim terminal and darken every state. Candidates arrive in locator
-// order (CollectLive sorts them), so the surviving fact is deterministic
-// across retries of the same claim: identical payloads collapse silently,
-// while a genuine payload conflict keeps the first source and records the
-// dropped sources as a warning fact. A conflict upgrades a complete merge
-// to partial; it never demotes a higher-severity outcome (terminal and
-// retryable merges return factless before this function runs). Without any
-// repeat the inputs pass through untouched, so single-state results keep
-// their exact shape and statuses.
-func dedupeMergedFacts(facts []sdk.Fact, statuses []sdk.Status, state sdk.ResultState, claim sdk.Claim, observedAt time.Time) ([]sdk.Fact, []sdk.Status, sdk.ResultState) {
-	order := make([]string, 0, len(facts))
-	groups := make(map[string][]sdk.Fact, len(facts))
-	for _, fact := range facts {
-		key := string(fact.Kind) + "\x00" + fact.StableKey
-		if _, ok := groups[key]; !ok {
-			order = append(order, key)
-		}
-		groups[key] = append(groups[key], fact)
-	}
-	kept := make([]sdk.Fact, 0, len(facts))
-	conflicts := 0
-	for _, key := range order {
-		group := groups[key]
-		kept = append(kept, group[0])
-		dropped := make([]string, 0, len(group)-1)
-		for _, dup := range group[1:] {
-			if factPayloadEqual(group[0].Payload, dup.Payload) {
-				continue
-			}
-			dropped = append(dropped, dup.SourceRef.URI)
-		}
-		if len(dropped) > 0 {
-			conflicts++
-			kept = append(kept, duplicateConflictWarning(claim, observedAt, group[0], dropped))
-		}
-	}
-	if conflicts == 0 && len(kept) == len(facts) {
-		return facts, statuses, state
-	}
-	// The host rejects partial results without a partial/warning status
-	// and terminal/retryable results without a failure status, and it
-	// rejects facts on terminal/retryable results outright. Terminal and
-	// retryable merges never reach this function (mergeLiveResults returns
-	// the factless winner first), so the rebuilt statuses only ever
-	// describe fact-bearing complete or partial outcomes: a single entry
-	// with true counts that preserves the severity signal.
-	if state != sdk.ResultComplete && state != sdk.ResultPartial {
-		return facts, statuses, state
-	}
-	outcomeState := state
-	outcome := sdk.Status{
-		Class:     sdk.StatusComplete,
-		FactCount: len(kept),
-	}
-	if conflicts > 0 && (state == sdk.ResultComplete || state == sdk.ResultUnchanged) {
-		outcomeState = sdk.ResultPartial
-	}
-	if outcomeState == sdk.ResultPartial {
-		outcome.Class = sdk.StatusWarning
-		outcome.Partial = true
-		outcome.WarningCount = countKind(kept, FactKindStateWarning)
-	}
-	return kept, []sdk.Status{outcome}, outcomeState
-}
-
-// countKind counts merged facts of one kind, so rebuilt statuses carry true
-// counts after the dedupe shortens the fact list.
-func countKind(facts []sdk.Fact, kind string) int {
-	count := 0
-	for _, fact := range facts {
-		if fact.Kind == kind {
-			count++
-		}
-	}
-	return count
-}
-
-// factPayloadEqual compares fact payloads by canonical JSON encoding.
-// encoding/json sorts map keys, so semantically identical payloads compare
-// equal regardless of insertion order.
-func factPayloadEqual(left, right map[string]any) bool {
-	leftBytes, leftErr := json.Marshal(left)
-	rightBytes, rightErr := json.Marshal(right)
-	if leftErr != nil || rightErr != nil {
-		return false
-	}
-	return bytes.Equal(leftBytes, rightBytes)
-}
-
-// duplicateConflictWarning records the dropped duplicate sources for one
-// conflicting stable key as a single warning fact. The key carries the
-// conflicting stable key so one warning exists per ambiguity, and the
-// payload names the surviving and dropped sources so an operator can tell
-// which states lost.
-func duplicateConflictWarning(claim sdk.Claim, observedAt time.Time, kept sdk.Fact, dropped []string) sdk.Fact {
-	key := "warning:duplicate:" + string(kept.Kind) + ":" + kept.StableKey
-	payload := map[string]any{
-		"reason":          "duplicate-stable-key",
-		"stable_key":      kept.StableKey,
-		"kept_source":     kept.SourceRef.URI,
-		"dropped_sources": dropped,
-	}
-	return sdk.Fact{
-		Kind:             FactKindStateWarning,
-		SchemaVersion:    "1.0.0",
-		StableKey:        key,
-		SourceConfidence: sdk.SourceConfidenceObserved,
-		ObservedAt:       observedAt,
-		SourceRef: sdk.SourceRef{
-			SourceSystem: SourceSystem,
-			ScopeID:      claim.Scope.ID,
-			GenerationID: claim.GenerationID,
-			FactKey:      key,
-			URI:          kept.SourceRef.URI + "#duplicate",
-			RecordID:     "duplicate",
-		},
-		Payload: payload,
-	}
 }

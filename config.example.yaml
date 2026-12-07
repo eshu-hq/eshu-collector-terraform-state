@@ -35,6 +35,21 @@ config:
   # carries the same gate for the IRSA exchange, without the single-label
   # allowance.
   #   AWS_S3_ENDPOINT=http://localhost:9000
+  #
+  # Optional provider schema directory override: set ESHU_TERRAFORM_SCHEMA_DIR
+  # on the collector process to a directory of .json / .json.gz bundles from
+  # `terraform providers schema -json`. Loaded attributes are merged on top of
+  # the built-in drift allowlist; if set to a missing, empty, unreadable, or
+  # corrupt directory, collection fails closed instead of falling back silently.
+  #   ESHU_TERRAFORM_SCHEMA_DIR=/etc/eshu/terraform-schemas
+  #
+  # Redaction key and policy overrides (process environment):
+  # Set ESHU_TFSTATE_REDACTION_KEY from a Secret in production for stable
+  # cross-restart HMAC redaction markers. When unset, the collector uses an
+  # ephemeral per-process 32-byte CSPRNG key and logs redaction_key_mode=ephemeral.
+  #   ESHU_TFSTATE_REDACTION_KEY=<secret-from-k8s-secret>
+  #   ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS=custom_token,internal_secret
+  #   ESHU_TFSTATE_REDACTION_RULE_SET_VERSION=default-v1
   # discovery:
   #   backend_filters:
   #     - target_scope_id: ops-qa-aws

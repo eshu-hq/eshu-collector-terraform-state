@@ -6,6 +6,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -212,4 +214,127 @@ func TestStdioPathCollectsRequest(t *testing.T) {
 	if !strings.Contains(stderr.String(), `"claim_timeout_seconds":60`) {
 		t.Fatalf("health snapshot missing the request timeout: %q", stderr.String())
 	}
+}
+
+// TestMisconfiguredSchemaDirSurfacesErrorAndHealth proves an unreadable or
+// missing ESHU_TERRAFORM_SCHEMA_DIR surfaces in both run's returned error and
+// the stderr operator health snapshot instead of silently falling back.
+func TestMisconfiguredSchemaDirSurfacesErrorAndHealth(t *testing.T) {
+	t.Setenv("ESHU_TERRAFORM_SCHEMA_DIR", filepath.Join(t.TempDir(), "missing-schema-dir"))
+
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"--input", "../../testdata/complete.json"}, strings.NewReader(""), &stdout, &stderr)
+	if err == nil {
+		t.Fatal("run() error = nil with invalid ESHU_TERRAFORM_SCHEMA_DIR, want error")
+	}
+	health := stderrHealth(t, stderr.String())
+	if health["consecutive_failures"] != 1.0 {
+		t.Fatalf("consecutive_failures = %v, want 1", health["consecutive_failures"])
+	}
+	lastError, _ := health["last_error"].(string)
+	if !strings.Contains(lastError, "schema") {
+		t.Fatalf("last_error = %q, want schema failure context", lastError)
+	}
+}
+
+func TestLogHealthReportsRedactionKeyModeAndRuleSetVersion(t *testing.T) {
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "")
+	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "")
+	var stderr bytes.Buffer
+	logHealth(&stderr, collector.Health{}, collector.ResourceUse{})
+	var payload map[string]any
+	line := strings.TrimPrefix(strings.TrimSpace(stderr.String()), "collector health: ")
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		t.Fatalf("json.Unmarshal(health line) error = %v (line=%q)", err, stderr.String())
+	}
+	if payload["redaction_key_mode"] != "ephemeral" {
+		t.Fatalf("redaction_key_mode = %#v, want ephemeral", payload["redaction_key_mode"])
+	}
+	if payload["redaction_rule_set_version"] != "default-v1" {
+		t.Fatalf("redaction_rule_set_version = %#v, want default-v1", payload["redaction_rule_set_version"])
+	}
+
+	t.Setenv("ESHU_TFSTATE_REDACTION_KEY", "prod-secret")
+	t.Setenv("ESHU_TFSTATE_REDACTION_RULE_SET_VERSION", "ops-v3")
+	stderr.Reset()
+	logHealth(&stderr, collector.Health{}, collector.ResourceUse{})
+	line = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "collector health: ")
+	payload = nil
+	if err := json.Unmarshal([]byte(line), &payload); err != nil {
+		t.Fatalf("json.Unmarshal(health line 2) error = %v (line=%q)", err, stderr.String())
+	}
+	if payload["redaction_key_mode"] != "configured" {
+		t.Fatalf("redaction_key_mode = %#v, want configured", payload["redaction_key_mode"])
+	}
+	if payload["redaction_rule_set_version"] != "ops-v3" {
+		t.Fatalf("redaction_rule_set_version = %#v, want ops-v3", payload["redaction_rule_set_version"])
+	}
+}
+
+// TestMissingLineageFileModeSurfacesWarningFactAndStderrLog proves both
+// --input and --sdk-stdio file mode surface a classified blocking
+// terraform_state_warning ResultPartial plus a structured stderr warning line
+// instead of silently emitting an empty-lineage snapshot.
+func TestMissingLineageFileModeSurfacesWarningFactAndStderrLog(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "missing-lineage.tfstate")
+	if err := os.WriteFile(missingPath, []byte(`{"format_version":"1.0","serial":4,"lineage":null,"resources":[]}`), 0o600); err != nil {
+		t.Fatalf("WriteFile error = %v", err)
+	}
+
+	assertMissingIdentityOutput := func(t *testing.T, stdout, stderr string) {
+		t.Helper()
+		var result sdk.Result
+		if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+			t.Fatalf("json.Unmarshal(result) error = %v (stdout=%q)", err, stdout)
+		}
+		if result.State != sdk.ResultPartial {
+			t.Fatalf("State = %q, want partial", result.State)
+		}
+		if len(result.Facts) != 1 || result.Facts[0].Kind != collector.FactKindStateWarning {
+			t.Fatalf("facts = %+v, want 1 terraform_state_warning and 0 snapshots", result.Facts)
+		}
+		payload := result.Facts[0].Payload
+		if payload["warning_kind"] != collector.WarningKindMissingIdentity || payload["reason"] != collector.ReasonMissingLineage ||
+			payload["severity"] != collector.SeverityBlocking || payload["actionability"] != collector.ActionabilityBlockingEvidence {
+			t.Fatalf("warning payload = %#v", payload)
+		}
+		if strings.Contains(stdout, missingPath) || strings.Contains(stderr, missingPath) {
+			t.Fatalf("output leaked local state path %q", missingPath)
+		}
+		if !strings.Contains(stderr, "collector warning: ") || !strings.Contains(stderr, `"warning_kind":"state_missing_identity"`) {
+			t.Fatalf("stderr missing structured warning line: %q", stderr)
+		}
+		// Health JSON parsing must still succeed cleanly after warning line.
+		_ = stderrHealth(t, stderr)
+	}
+
+	t.Run("local flags", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"--input", missingPath}, strings.NewReader(""), &stdout, &stderr); err != nil {
+			t.Fatalf("run(--input missing lineage) error = %v, want nil with partial warning", err)
+		}
+		assertMissingIdentityOutput(t, stdout.String(), stderr.String())
+	})
+
+	t.Run("sdk-stdio file input", func(t *testing.T) {
+		request := sdkRequest{
+			ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
+			Claim:           sdk.Claim{Scope: sdk.Scope{ID: "component:terraform-state-primary", Kind: "component"}},
+			Config: map[string]any{
+				"source": map[string]any{"input": missingPath},
+			},
+		}
+		var stdin bytes.Buffer
+		if err := json.NewEncoder(&stdin).Encode(request); err != nil {
+			t.Fatalf("json.Encode(request) error = %v", err)
+		}
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{"--sdk-stdio"}, &stdin, &stdout, &stderr); err != nil {
+			t.Fatalf("run(--sdk-stdio file missing lineage) error = %v, want nil with partial warning", err)
+		}
+		assertMissingIdentityOutput(t, stdout.String(), stderr.String())
+	})
 }
