@@ -102,7 +102,13 @@ func (provider *credentialProvider) forScope(ctx context.Context, region, roleAR
 	}
 	assumed, err := provider.assumeRoleLocked(ctx, provider.cached, key.roleARN, key.externalID, stsRegion)
 	if err != nil {
+		if isSTSAmbientTokenError(err) {
+			provider.cached = awsCredentials{}
+		}
 		return awsCredentials{}, err
+	}
+	if assumed.ExpiresAt.IsZero() {
+		return awsCredentials{}, fmt.Errorf("STS AssumeRole returned credentials without expiration")
 	}
 	if provider.assumed == nil {
 		provider.assumed = map[assumeRoleKey]awsCredentials{}
@@ -179,11 +185,20 @@ func classifySTSAssumeRoleError(statusCode int, raw []byte) error {
 		http.StatusGatewayTimeout:
 		return errors.Join(ErrStateTransient, errors.New(msg))
 	default:
-		if code == "Throttling" || code == "RequestLimitExceeded" || code == "ServiceUnavailable" {
+		if code == "Throttling" || code == "RequestLimitExceeded" || code == "ServiceUnavailable" ||
+			code == "ExpiredToken" || code == "ExpiredTokenException" || code == "InvalidClientTokenId" {
 			return errors.Join(ErrStateTransient, errors.New(msg))
 		}
 		return errors.New(msg)
 	}
+}
+
+func isSTSAmbientTokenError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return strings.Contains(text, ": ExpiredToken") || strings.Contains(text, ": InvalidClientTokenId")
 }
 
 type stsAssumeRoleAPIResponse struct {

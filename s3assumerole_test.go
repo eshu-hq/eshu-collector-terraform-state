@@ -333,6 +333,50 @@ func TestAssumeRoleErrorClassificationAndRedaction(t *testing.T) {
 	if !errors.Is(err, ErrStateTransient) {
 		t.Fatalf("forScope(503) error = %v, want ErrStateTransient", err)
 	}
+
+	// ExpiredToken / InvalidClientTokenId wrap ErrStateTransient and clear
+	// cached ambient credentials so the next retry refreshes IRSA creds.
+	expired := makeProvider(http.StatusBadRequest, `<ErrorResponse><Error><Code>ExpiredToken</Code></Error></ErrorResponse>`)
+	expired.cached = awsCredentials{AccessKey: "STALE", SecretKey: "stale", ExpiresAt: time.Now().Add(time.Hour)}
+	_, err = expired.forScope(context.Background(), "us-east-1", roleARN, externalID)
+	if !errors.Is(err, ErrStateTransient) {
+		t.Fatalf("forScope(ExpiredToken) error = %v, want ErrStateTransient", err)
+	}
+	if expired.cached.AccessKey != "" {
+		t.Fatalf("expired.cached = %+v, want invalidated ambient cache after ExpiredToken", expired.cached)
+	}
+
+	// Unparseable or missing STS Expiration must fail closed (never cache forever).
+	badExp := makeProvider(http.StatusOK, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>sec</SecretAccessKey><SessionToken>tok</SessionToken><Expiration>not-a-timestamp</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
+	if _, err := badExp.forScope(context.Background(), "us-east-1", roleARN, externalID); err == nil || !strings.Contains(err.Error(), "unparsable expiration") {
+		t.Fatalf("forScope(bad Expiration) error = %v, want unparsable expiration error", err)
+	}
+	missingExp := makeProvider(http.StatusOK, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>sec</SecretAccessKey><SessionToken>tok</SessionToken></Credentials></AssumeRoleResult></AssumeRoleResponse>`)
+	if _, err := missingExp.forScope(context.Background(), "us-east-1", roleARN, externalID); err == nil || !strings.Contains(err.Error(), "without expiration") {
+		t.Fatalf("forScope(missing Expiration) error = %v, want missing expiration error", err)
+	}
+}
+
+func TestReaderForTargetScopeFailsClosedOnUnknownScopeAndSnapshotNoMatchErrors(t *testing.T) {
+	t.Parallel()
+
+	reader := &HTTPS3Reader{}
+	if _, err := readerForTargetScope(reader, []TargetScope{{TargetScopeID: "known"}}, "unknown"); err == nil {
+		t.Fatal("readerForTargetScope(unknown) error = nil, want fail-closed error")
+	}
+
+	live := LiveConfig{
+		BackendFilters: []DiscoveryBackendFilter{
+			{TargetScopeID: "s", BackendKind: BackendS3, Bucket: "b", Region: "us-east-1"},
+		},
+		TargetScopes: []TargetScope{{TargetScopeID: "s", AllowedRegions: []string{"us-east-1"}, AllowedBackends: []string{"s3"}}},
+	}
+	claim := liveTestClaim()
+	claim.Scope = sdk.Scope{ID: "state_snapshot:s3:deadbeef", Kind: "state_snapshot"}
+	fake := &fakeLiveReader{lists: map[string][]string{"b/": {"other/terraform.tfstate"}}}
+	if _, err := CollectLive(context.Background(), claim, live, fake, CollectOptions{ObservedAt: time.Now().UTC()}); err == nil || !strings.Contains(err.Error(), "matched no discovered candidate") {
+		t.Fatalf("CollectLive(state_snapshot no match) error = %v, want matched no discovered candidate", err)
+	}
 }
 
 func TestHTTPS3ReaderForScopeIsolatesRolesConcurrently(t *testing.T) {

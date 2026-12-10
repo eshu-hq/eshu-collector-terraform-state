@@ -192,9 +192,11 @@ func parseSTSCredentials(credentials stsCredentials) (awsCredentials, error) {
 	}
 	var expiresAt time.Time
 	if trimmed := strings.TrimSpace(credentials.Expiration); trimmed != "" {
-		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
-			expiresAt = parsed.UTC()
+		parsed, err := time.Parse(time.RFC3339, trimmed)
+		if err != nil {
+			return awsCredentials{}, fmt.Errorf("STS returned credentials with an unparsable expiration")
 		}
+		expiresAt = parsed.UTC()
 	}
 	return awsCredentials{
 		AccessKey:    strings.TrimSpace(credentials.AccessKeyID),

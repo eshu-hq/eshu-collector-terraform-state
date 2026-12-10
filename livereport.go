@@ -165,21 +165,21 @@ func emptyDiscoverySnapshotResult(claim sdk.Claim, observedAt time.Time, limits 
 	}, nil
 }
 
-func readerForTargetScope(reader SourceReader, scopes []TargetScope, targetScopeID string) SourceReader {
+func readerForTargetScope(reader SourceReader, scopes []TargetScope, targetScopeID string) (SourceReader, error) {
 	scopeAware, ok := reader.(ScopeAwareSourceReader)
 	if !ok {
-		return reader
+		return reader, nil
 	}
 	targetScopeID = strings.TrimSpace(targetScopeID)
 	if targetScopeID == "" {
-		return reader
+		return reader, nil
 	}
 	for _, scope := range scopes {
 		if scope.TargetScopeID == targetScopeID {
-			return scopeAware.ForScope(scope)
+			return scopeAware.ForScope(scope), nil
 		}
 	}
-	return reader
+	return nil, fmt.Errorf("terraform state target_scope_id %q is unknown", targetScopeID)
 }
 
 func resolveListingScopeID(scopes []TargetScope, filter DiscoveryBackendFilter) (string, error) {
@@ -217,7 +217,14 @@ func listLiveCandidates(
 		if err != nil {
 			return nil, err
 		}
-		scopedReader := readerForTargetScope(reader, live.TargetScopes, listScopeID)
+		scopedReader, err := readerForTargetScope(reader, live.TargetScopes, listScopeID)
+		if err != nil {
+			return nil, err
+		}
+		// Note: ListKeys paginates up to 10 pages (10,000 keys) per bucket/prefix;
+		// for state_snapshot: claims we post-filter returned keys by scope hash so
+		// buckets between maxLiveCandidates (128) and the 10k-key listing ceiling
+		// resolve cleanly without exceeding maxLiveCandidates.
 		keys, err := scopedReader.ListKeys(ctx, filter.Bucket, filter.Region, filter.Key)
 		if err != nil {
 			return nil, err
@@ -274,7 +281,10 @@ func collectLiveCandidate(
 		return sdk.Result{}, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
 	}
 	bucket, key := splitS3Locator(candidate.State.Locator)
-	scopedReader := readerForTargetScope(reader, scopes, candidate.TargetScopeID)
+	scopedReader, err := readerForTargetScope(reader, scopes, candidate.TargetScopeID)
+	if err != nil {
+		return sdk.Result{}, err
+	}
 	object, err := scopedReader.GetObject(ctx, bucket, key, candidate.Region)
 	if err != nil {
 		switch {
