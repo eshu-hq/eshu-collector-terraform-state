@@ -20,9 +20,9 @@ allow-list before it's read.
 | `config.limits.maxPayloadBytes` | No | `65536` | Maximum bytes in one fact payload |
 | `config.limits.claimTimeoutSeconds` | No | `300` | Maximum wall-clock seconds for one claim |
 | `config.discovery.backend_filters[]` | For live S3 | None | Bucket, region, backend kind, and target scope to search |
-| `config.target_scopes[]` | For live S3 | None | Allow-list: provider, regions, backends, deployment mode |
+| `config.target_scopes[]` | For live S3 | None | Allow-list and auth: provider, regions, backends, `deployment_mode`, `credential_mode` (`local_workload_identity` or `central_assume_role`), `role_arn`, `external_id` |
 | `AWS_S3_ENDPOINT` (env) | No | Unset uses AWS regional endpoints | Trusted S3-compatible base URL (MinIO or offline mirror) |
-| `AWS_STS_ENDPOINT` (env) | No | Unset uses the AWS default | Endpoint for the workload-identity token exchange |
+| `AWS_STS_ENDPOINT` (env) | No | Unset uses the AWS default | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges |
 | `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Unset uses built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
 | `ESHU_TFSTATE_REDACTION_KEY` (env) | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
 | `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
@@ -67,13 +67,19 @@ the redaction policy.
 
 ## Credentials and least privilege
 
-Live S3 reads use ambient workload credentials only: IRSA web
+Live S3 reads start from ambient workload credentials: IRSA web
 identity first (the Kubernetes service account identity exchanged
 for AWS credentials), then the standard process environment
-credential variables. No credential key exists in config, and
-source credentials never enter fact payloads, source URIs, logs,
-or statuses. Source URIs that embed `user:secret@host` or
-`password=`, `secret=`, or `token=` query values are refused.
+credential variables. When a target scope specifies
+`deployment_mode: central` and `credential_mode: central_assume_role`
+with a `role_arn` (and optional `external_id`), the collector chains
+a SigV4-signed STS `AssumeRole` exchange on top of those ambient
+credentials and caches short-lived session credentials per scope
+until expiry. No static secret key exists in config, and source
+credentials, role ARNs, and external IDs never enter fact payloads,
+source URIs, logs, error messages, or statuses. Source URIs that
+embed `user:secret@host` or `password=`, `secret=`, or `token=` query
+values are refused.
 
 This repo doesn't name a specific AWS policy, so grant the
 workload identity only read access to the state buckets and

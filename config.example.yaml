@@ -20,8 +20,11 @@ config:
     claimTimeoutSeconds: 300
   # Live activation (replaces source.input): discovery plus target_scopes.
   # The collector resolves bucket filters/seeds to exact S3 objects and
-  # reads with ambient workload credentials only (IRSA web identity, then
-  # the process environment triple). No credential key exists in config.
+  # reads using ambient workload credentials (IRSA web identity, then the
+  # process environment triple), with optional per-scope cross-account STS
+  # AssumeRole when deployment_mode: central and credential_mode: central_assume_role
+  # are configured with role_arn (and optional external_id). No static secret
+  # key exists in config.
   #
   # S3-compatible endpoint override (MinIO / offline): set AWS_S3_ENDPOINT
   # on the collector process to a trusted base URL and every live S3 read

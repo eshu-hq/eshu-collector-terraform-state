@@ -98,21 +98,6 @@ func defaultHTTPClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-func (reader *HTTPS3Reader) credentials(region string) (awsCredentials, error) {
-	reader.mu.Lock()
-	if reader.provider == nil {
-		getenv := reader.getenv
-		httpClient := reader.client()
-		reader.provider = &credentialProvider{
-			getenv: getenv,
-			http:   func() *http.Client { return httpClient },
-		}
-	}
-	provider := reader.provider
-	reader.mu.Unlock()
-	return provider.forRegion(region)
-}
-
 // s3RequestURL builds the object URL under the reader's endpoint.
 // Virtual-hosted buckets address the key at the root; dot-bearing buckets
 // fall back to path style at endpoint selection so a dotted host never
@@ -153,13 +138,17 @@ func encodeV4Query(query url.Values) string {
 // server-side failures map to ErrStateTransient; anything else (including
 // auth) fails closed with bucket and key redacted out of the message.
 func (reader *HTTPS3Reader) GetObject(ctx context.Context, bucket, key, region string) (StateObject, error) {
+	return reader.getObjectWithScope(ctx, bucket, key, region, "", "")
+}
+
+func (reader *HTTPS3Reader) getObjectWithScope(ctx context.Context, bucket, key, region, roleARN, externalID string) (StateObject, error) {
 	bucket = strings.TrimSpace(bucket)
 	key = strings.Trim(strings.TrimSpace(key), "/")
 	region = strings.ToLower(strings.TrimSpace(region))
 	if bucket == "" || key == "" || region == "" {
 		return StateObject{}, fmt.Errorf("s3 state bucket, key, and region must not be blank")
 	}
-	credentials, err := reader.credentials(region)
+	credentials, err := reader.credentialsForScope(ctx, region, roleARN, externalID)
 	if err != nil {
 		return StateObject{}, err
 	}
@@ -208,13 +197,17 @@ func (reader *HTTPS3Reader) GetObject(ctx context.Context, bucket, key, region s
 // following continuation tokens. Keys that name no exact object (trailing
 // "/") are skipped; callers cap the resulting candidate set.
 func (reader *HTTPS3Reader) ListKeys(ctx context.Context, bucket, region, prefix string) ([]string, error) {
+	return reader.listKeysWithScope(ctx, bucket, region, prefix, "", "")
+}
+
+func (reader *HTTPS3Reader) listKeysWithScope(ctx context.Context, bucket, region, prefix, roleARN, externalID string) ([]string, error) {
 	bucket = strings.TrimSpace(bucket)
 	region = strings.ToLower(strings.TrimSpace(region))
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 	if bucket == "" || region == "" {
 		return nil, fmt.Errorf("s3 list bucket and region must not be blank")
 	}
-	credentials, err := reader.credentials(region)
+	credentials, err := reader.credentialsForScope(ctx, region, roleARN, externalID)
 	if err != nil {
 		return nil, err
 	}
