@@ -42,13 +42,15 @@ func (credentials awsCredentials) valid(now time.Time) bool {
 }
 
 // credentialProvider resolves ambient AWS credentials with an IRSA-first
-// chain. It is safe for concurrent use; STS results cache until expiry.
+// chain and optional chained STS AssumeRole credentials per target scope.
+// It is safe for concurrent use; STS results cache until expiry.
 type credentialProvider struct {
 	getenv func(string) string
 	http   func() *http.Client
 
-	mu     sync.Mutex
-	cached awsCredentials
+	mu      sync.Mutex
+	cached  awsCredentials
+	assumed map[assumeRoleKey]awsCredentials
 }
 
 // httpClient resolves the STS transport, defaulting to the bounded client
@@ -130,22 +132,9 @@ func (provider *credentialProvider) assumeRoleWithWebIdentity(roleARN, tokenFile
 	form.Set("RoleSessionName", "eshu-collector-terraform-state")
 	form.Set("WebIdentityToken", token)
 	body := form.Encode()
-	// AWS_STS_ENDPOINT overrides the STS endpoint for VPC endpoints and
-	// offline tests; otherwise the regional endpoint serves. A present
-	// override carries the same trust gate as AWS_S3_ENDPOINT (see
-	// validateEndpointTrust): metadata destinations and non-loopback http
-	// fail closed here instead of sending the web-identity exchange at
-	// an attacker's URL.
-	endpoint := strings.TrimSpace(getenv("AWS_STS_ENDPOINT"))
-	if endpoint == "" {
-		endpoint = "https://sts." + stsRegion + ".amazonaws.com/"
-	} else if trusted, err := validateEndpointTrust(endpoint, false); err != nil {
-		// STS never allows single-label http (false above): the
-		// web-identity exchange carries token content, so only
-		// loopback http stays open for offline tests.
-		return awsCredentials{}, fmt.Errorf("AWS_STS_ENDPOINT is not a trusted endpoint: %w", err)
-	} else {
-		endpoint = trusted
+	endpoint, err := resolveSTSEndpoint(getenv, stsRegion)
+	if err != nil {
+		return awsCredentials{}, err
 	}
 	request, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
@@ -174,15 +163,40 @@ func (provider *credentialProvider) assumeRoleWithWebIdentity(roleARN, tokenFile
 	if err := xml.Unmarshal(responseBody, &envelope); err != nil {
 		return awsCredentials{}, fmt.Errorf("decode STS credentials: %w", err)
 	}
-	credentials := envelope.Result.Credentials
+	return parseSTSCredentials(envelope.Result.Credentials)
+}
+
+// resolveSTSEndpoint enforces the same trust gate as AWS_S3_ENDPOINT for
+// AWS_STS_ENDPOINT: metadata destinations and non-loopback http fail closed
+// so STS token/signed exchanges never hit an untrusted URL.
+func resolveSTSEndpoint(getenv func(string) string, stsRegion string) (string, error) {
+	if getenv == nil {
+		getenv = func(string) string { return "" }
+	}
+	endpoint := strings.TrimSpace(getenv("AWS_STS_ENDPOINT"))
+	if endpoint == "" {
+		return "https://sts." + stsRegion + ".amazonaws.com/", nil
+	}
+	// STS never allows single-label http (false below): STS exchanges carry
+	// credentials or tokens, so only loopback http stays open for offline tests.
+	trusted, err := validateEndpointTrust(endpoint, false)
+	if err != nil {
+		return "", fmt.Errorf("AWS_STS_ENDPOINT is not a trusted endpoint: %w", err)
+	}
+	return trusted, nil
+}
+
+func parseSTSCredentials(credentials stsCredentials) (awsCredentials, error) {
 	if strings.TrimSpace(credentials.AccessKeyID) == "" || strings.TrimSpace(credentials.SecretAccessKey) == "" {
 		return awsCredentials{}, fmt.Errorf("STS returned incomplete credentials")
 	}
 	var expiresAt time.Time
 	if trimmed := strings.TrimSpace(credentials.Expiration); trimmed != "" {
-		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
-			expiresAt = parsed.UTC()
+		parsed, err := time.Parse(time.RFC3339, trimmed)
+		if err != nil {
+			return awsCredentials{}, fmt.Errorf("STS returned credentials with an unparsable expiration")
 		}
+		expiresAt = parsed.UTC()
 	}
 	return awsCredentials{
 		AccessKey:    strings.TrimSpace(credentials.AccessKeyID),

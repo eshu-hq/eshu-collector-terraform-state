@@ -111,15 +111,26 @@ func (candidate DiscoveryCandidate) Validate() error {
 	return nil
 }
 
-// TargetScope is the host's per-scope AWS routing envelope, reduced to the
-// fields the satellite enforces: identity plus the backend and region
-// allowlists. Credential material (role_arn, external_id, credential_mode)
-// is intentionally absent: the satellite authenticates with ambient
-// workload credentials only and never reads credential keys from config.
+// Credential modes supported for live AWS target scopes.
+const (
+	// CredentialModeLocalWorkloadIdentity signs S3 reads directly with the
+	// pod or process ambient workload identity (IRSA or AWS_* env).
+	CredentialModeLocalWorkloadIdentity = "local_workload_identity"
+	// CredentialModeCentralAssumeRole exchanges ambient workload credentials
+	// for short-lived cross-account credentials via STS AssumeRole.
+	CredentialModeCentralAssumeRole = "central_assume_role"
+)
+
+// TargetScope is the host's per-scope AWS routing and auth envelope: identity,
+// deployment/credential mode (local workload identity or central STS
+// AssumeRole with optional external_id), plus backend and region allowlists.
 type TargetScope struct {
 	TargetScopeID   string
 	Provider        string
 	DeploymentMode  string
+	CredentialMode  string
+	RoleARN         string
+	ExternalID      string
 	AllowedRegions  []string
 	AllowedBackends []string
 }
@@ -328,6 +339,25 @@ func parseTargetScopes(raw any) ([]TargetScope, error) {
 			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 		}
 		scope.DeploymentMode = strings.ToLower(strings.TrimSpace(scope.DeploymentMode))
+		if scope.CredentialMode, err = optionalConfigString(entry, "credential_mode"); err != nil {
+			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
+		}
+		scope.CredentialMode = strings.ToLower(strings.TrimSpace(scope.CredentialMode))
+		if scope.RoleARN, err = optionalConfigString(entry, "role_arn"); err != nil {
+			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
+		}
+		if strings.TrimSpace(scope.RoleARN) != scope.RoleARN {
+			return nil, fmt.Errorf("config target_scopes[%d].role_arn must not have surrounding whitespace", index)
+		}
+		if scope.ExternalID, err = optionalConfigString(entry, "external_id"); err != nil {
+			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
+		}
+		if strings.TrimSpace(scope.ExternalID) != scope.ExternalID {
+			return nil, fmt.Errorf("config target_scopes[%d].external_id must not have surrounding whitespace", index)
+		}
+		if err := validateTargetScopeAuth(index, scope); err != nil {
+			return nil, err
+		}
 		if scope.AllowedRegions, err = optionalConfigStringList(entry, "allowed_regions"); err != nil {
 			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 		}
@@ -337,6 +367,49 @@ func parseTargetScopes(raw any) ([]TargetScope, error) {
 		scopes = append(scopes, scope)
 	}
 	return scopes, nil
+}
+
+func validateTargetScopeAuth(index int, scope TargetScope) error {
+	switch scope.CredentialMode {
+	case "":
+		if scope.DeploymentMode == "central" {
+			return fmt.Errorf("config target_scopes[%d] central deployment requires credential_mode %q", index, CredentialModeCentralAssumeRole)
+		}
+		if scope.RoleARN != "" || scope.ExternalID != "" {
+			return fmt.Errorf("config target_scopes[%d] role_arn and external_id require credential_mode %q", index, CredentialModeCentralAssumeRole)
+		}
+	case CredentialModeLocalWorkloadIdentity:
+		if scope.DeploymentMode == "central" {
+			return fmt.Errorf("config target_scopes[%d] central deployment requires credential_mode %q", index, CredentialModeCentralAssumeRole)
+		}
+		if scope.RoleARN != "" || scope.ExternalID != "" {
+			return fmt.Errorf("config target_scopes[%d] role_arn and external_id are unsupported for %q", index, CredentialModeLocalWorkloadIdentity)
+		}
+	case CredentialModeCentralAssumeRole:
+		if scope.DeploymentMode != "" && scope.DeploymentMode != "central" {
+			return fmt.Errorf("config target_scopes[%d] %q requires deployment_mode \"central\"", index, CredentialModeCentralAssumeRole)
+		}
+		if !isValidIAMRoleARN(scope.RoleARN) {
+			return fmt.Errorf("config target_scopes[%d] valid role_arn is required for %q", index, CredentialModeCentralAssumeRole)
+		}
+	default:
+		return fmt.Errorf("config target_scopes[%d] credential_mode %q is unsupported", index, scope.CredentialMode)
+	}
+	return nil
+}
+
+func isValidIAMRoleARN(roleARN string) bool {
+	if roleARN == "" || strings.TrimSpace(roleARN) != roleARN {
+		return false
+	}
+	if !strings.HasPrefix(roleARN, "arn:") {
+		return false
+	}
+	parts := strings.SplitN(roleARN, ":", 6)
+	if len(parts) != 6 {
+		return false
+	}
+	return parts[1] != "" && parts[2] == "iam" && parts[3] == "" && parts[4] != "" && strings.HasPrefix(parts[5], "role/") && len(parts[5]) > len("role/")
 }
 
 func optionalConfigString(entry map[string]any, key string) (string, error) {

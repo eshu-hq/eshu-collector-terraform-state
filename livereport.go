@@ -54,8 +54,11 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 	if err != nil {
 		return sdk.Result{}, err
 	}
-	candidates, err := listLiveCandidates(ctx, reader, live, exact, listings)
+	candidates, err := listLiveCandidates(ctx, claim.Scope.ID, reader, live, exact, listings)
 	if err != nil {
+		if isStateTransient(err) {
+			return CollectRetryable(claim, observedAt, liveRetryAfterSeconds), nil
+		}
 		return sdk.Result{}, err
 	}
 	sort.Slice(candidates, func(i, j int) bool {
@@ -63,6 +66,9 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 	})
 
 	if len(candidates) == 0 {
+		if strings.HasPrefix(claim.Scope.ID, "state_snapshot:") {
+			return sdk.Result{}, fmt.Errorf("state snapshot scope %q matched no discovered candidate", claim.Scope.ID)
+		}
 		return emptyDiscoverySnapshotResult(claim, observedAt, limits)
 	}
 
@@ -73,15 +79,18 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 	if err := ctx.Err(); err != nil {
 		return sdk.Result{}, err
 	}
-	return collectLiveCandidate(ctx, claim, selected, reader, opts, observedAt, limits)
+	return collectLiveCandidate(ctx, claim, selected, live.TargetScopes, reader, opts, observedAt, limits)
+}
+
+func stateSnapshotScopeID(candidate DiscoveryCandidate) string {
+	return "state_snapshot:" + normalizedBackendKind(candidate.State.BackendKind) + ":" + ScopeLocatorHash(candidate.State.BackendKind, candidate.State.Locator)
 }
 
 func selectSingleLiveCandidate(claim sdk.Claim, candidates []DiscoveryCandidate) (DiscoveryCandidate, error) {
 	if strings.HasPrefix(claim.Scope.ID, "state_snapshot:") {
 		var matched []DiscoveryCandidate
 		for _, candidate := range candidates {
-			scopeID := "state_snapshot:" + normalizedBackendKind(candidate.State.BackendKind) + ":" + ScopeLocatorHash(candidate.State.BackendKind, candidate.State.Locator)
-			if scopeID == claim.Scope.ID {
+			if stateSnapshotScopeID(candidate) == claim.Scope.ID {
 				matched = append(matched, candidate)
 			}
 		}
@@ -156,23 +165,67 @@ func emptyDiscoverySnapshotResult(claim sdk.Claim, observedAt time.Time, limits 
 	}, nil
 }
 
+func readerForTargetScope(reader SourceReader, scopes []TargetScope, targetScopeID string) (SourceReader, error) {
+	scopeAware, ok := reader.(ScopeAwareSourceReader)
+	if !ok {
+		return reader, nil
+	}
+	targetScopeID = strings.TrimSpace(targetScopeID)
+	if targetScopeID == "" {
+		return reader, nil
+	}
+	for _, scope := range scopes {
+		if scope.TargetScopeID == targetScopeID {
+			return scopeAware.ForScope(scope), nil
+		}
+	}
+	return nil, fmt.Errorf("terraform state target_scope_id %q is unknown", targetScopeID)
+}
+
+func resolveListingScopeID(scopes []TargetScope, filter DiscoveryBackendFilter) (string, error) {
+	probe := DiscoveryCandidate{
+		State:         StateKey{BackendKind: BackendS3, Locator: "s3://" + filter.Bucket + "/probe"},
+		TargetScopeID: filter.TargetScopeID,
+		Region:        filter.Region,
+	}
+	return resolveTargetScopeID(scopes, probe)
+}
+
 func listLiveCandidates(
 	ctx context.Context,
+	claimScopeID string,
 	reader SourceReader,
 	live LiveConfig,
 	exact []DiscoveryCandidate,
 	listings []DiscoveryBackendFilter,
 ) ([]DiscoveryCandidate, error) {
-	candidates := append([]DiscoveryCandidate{}, exact...)
+	scopedSnapshot := strings.HasPrefix(claimScopeID, "state_snapshot:")
+	candidates := make([]DiscoveryCandidate, 0, len(exact))
 	seen := map[string]struct{}{}
-	for _, candidate := range candidates {
+	for _, candidate := range exact {
+		if scopedSnapshot && stateSnapshotScopeID(candidate) != claimScopeID {
+			continue
+		}
 		seen[liveCandidateKey(candidate)] = struct{}{}
+		candidates = append(candidates, candidate)
 	}
 	for _, filter := range listings {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		keys, err := reader.ListKeys(ctx, filter.Bucket, filter.Region, filter.Key)
+		listScopeID, err := resolveListingScopeID(live.TargetScopes, filter)
+		if err != nil {
+			return nil, err
+		}
+		scopedReader, err := readerForTargetScope(reader, live.TargetScopes, listScopeID)
+		if err != nil {
+			return nil, err
+		}
+		// Note: ListKeys paginates up to 10 pages (10,000 keys) per bucket/prefix;
+		// for state_snapshot: claims we post-filter returned keys by scope hash so
+		// buckets between maxLiveCandidates (128) and the 10k-key listing ceiling
+		// resolve cleanly without exceeding maxLiveCandidates.
+		keys, err := scopedReader.ListKeys(ctx, filter.Bucket, filter.Region, filter.Key)
 		if err != nil {
 			return nil, err
 		}
@@ -182,10 +235,13 @@ func listLiveCandidates(
 					BackendKind: BackendS3,
 					Locator:     "s3://" + filter.Bucket + "/" + key,
 				},
-				TargetScopeID: filter.TargetScopeID,
+				TargetScopeID: listScopeID,
 				Region:        filter.Region,
 			}
 			if err := candidate.Validate(); err != nil {
+				continue
+			}
+			if scopedSnapshot && stateSnapshotScopeID(candidate) != claimScopeID {
 				continue
 			}
 			scopeID, err := resolveTargetScopeID(live.TargetScopes, candidate)
@@ -201,7 +257,7 @@ func listLiveCandidates(
 			candidates = append(candidates, candidate)
 		}
 	}
-	if len(candidates) > maxLiveCandidates {
+	if !scopedSnapshot && len(candidates) > maxLiveCandidates {
 		return nil, fmt.Errorf("terraform state discovery resolved %d candidates past the cap of %d", len(candidates), maxLiveCandidates)
 	}
 	return candidates, nil
@@ -215,6 +271,7 @@ func collectLiveCandidate(
 	ctx context.Context,
 	claim sdk.Claim,
 	candidate DiscoveryCandidate,
+	scopes []TargetScope,
 	reader SourceReader,
 	opts CollectOptions,
 	observedAt time.Time,
@@ -224,7 +281,11 @@ func collectLiveCandidate(
 		return sdk.Result{}, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
 	}
 	bucket, key := splitS3Locator(candidate.State.Locator)
-	object, err := reader.GetObject(ctx, bucket, key, candidate.Region)
+	scopedReader, err := readerForTargetScope(reader, scopes, candidate.TargetScopeID)
+	if err != nil {
+		return sdk.Result{}, err
+	}
+	object, err := scopedReader.GetObject(ctx, bucket, key, candidate.Region)
 	if err != nil {
 		switch {
 		case isStateMissing(err):
