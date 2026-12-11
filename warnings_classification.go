@@ -41,11 +41,17 @@ const (
 	// ReasonMissingLineage means the state document omitted lineage, set it to
 	// null, or supplied only whitespace.
 	ReasonMissingLineage = "missing_lineage"
+	// WarningKindStateMissing marks a configured or graph-planned Terraform
+	// state source whose state object could not be found in the backend.
+	WarningKindStateMissing = "state_missing"
+	// ReasonSourceMissing means the state object was absent from backend
+	// discovery or missing at read time.
+	ReasonSourceMissing = "source_missing"
 )
 
 const (
 	reasonApprovedLocalState = "approved_local"
-	reasonSourceMissing      = "source_missing"
+	reasonSourceMissing      = ReasonSourceMissing
 	reasonSizeLimit          = "size_limit"
 )
 
@@ -79,7 +85,7 @@ func ClassifyWarning(warningKind string, reason string) (WarningClassification, 
 				Actionability: ActionabilitySourceNormalizationReview,
 			}, true
 		}
-	case "state_missing":
+	case WarningKindStateMissing:
 		switch reason {
 		case reasonSourceMissing, "s3_not_found", "path_not_found":
 			return blockingEvidenceClassification(), true

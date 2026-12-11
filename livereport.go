@@ -27,6 +27,10 @@ const (
 	liveEmptySourceURI = "live:discovery"
 )
 
+// errSnapshotScopeNotDiscovered signals that a state_snapshot:* scope matched
+// no live candidate after discovery succeeded cleanly.
+var errSnapshotScopeNotDiscovered = errors.New("state snapshot scope matched no discovered candidate")
+
 // CollectLive resolves discovery against target scopes for a single Terraform
 // state snapshot claim, fetches that state object, and streams it through the
 // full redaction-safe tfstatev1 parser.
@@ -67,13 +71,30 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 
 	if len(candidates) == 0 {
 		if strings.HasPrefix(claim.Scope.ID, "state_snapshot:") {
-			return sdk.Result{}, fmt.Errorf("state snapshot scope %q matched no discovered candidate", claim.Scope.ID)
+			return liveWarningPartialResultForSource(
+				claim,
+				sourceURIFromSnapshotScopeID(claim.Scope.ID),
+				observedAt,
+				limits,
+				WarningKindStateMissing,
+				ReasonSourceMissing,
+			)
 		}
 		return emptyDiscoverySnapshotResult(claim, observedAt, limits)
 	}
 
 	selected, err := selectSingleLiveCandidate(claim, candidates)
 	if err != nil {
+		if errors.Is(err, errSnapshotScopeNotDiscovered) {
+			return liveWarningPartialResultForSource(
+				claim,
+				sourceURIFromSnapshotScopeID(claim.Scope.ID),
+				observedAt,
+				limits,
+				WarningKindStateMissing,
+				ReasonSourceMissing,
+			)
+		}
 		return sdk.Result{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -95,7 +116,7 @@ func selectSingleLiveCandidate(claim sdk.Claim, candidates []DiscoveryCandidate)
 			}
 		}
 		if len(matched) == 0 {
-			return DiscoveryCandidate{}, fmt.Errorf("state snapshot scope %q matched no discovered candidate", claim.Scope.ID)
+			return DiscoveryCandidate{}, fmt.Errorf("state snapshot scope %q: %w", claim.Scope.ID, errSnapshotScopeNotDiscovered)
 		}
 		if len(matched) > 1 {
 			return DiscoveryCandidate{}, fmt.Errorf("state snapshot scope %q matched %d candidates; single-state execution cannot merge multiple versions", claim.Scope.ID, len(matched))
@@ -289,7 +310,7 @@ func collectLiveCandidate(
 	if err != nil {
 		switch {
 		case isStateMissing(err):
-			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_missing", "s3_not_found")
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindStateMissing, "s3_not_found")
 		case isStateTooLarge(err):
 			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit")
 		case isStateTransient(err):
@@ -348,6 +369,33 @@ func MissingIdentityPartialResult(claim sdk.Claim, opts CollectOptions) (sdk.Res
 	)
 }
 
+func sourceURIFromSnapshotScopeID(scopeID string) string {
+	trimmed := strings.TrimSpace(scopeID)
+	if rest, ok := strings.CutPrefix(trimmed, "state_snapshot:"); ok {
+		if backend, hash, ok := strings.Cut(rest, ":"); ok {
+			backend = strings.ToLower(strings.TrimSpace(backend))
+			hash = strings.ToLower(strings.TrimSpace(hash))
+			if (backend == string(BackendS3) || backend == string(BackendLocal)) && isLowerHexToken(hash) {
+				return fmt.Sprintf("terraform-state:%s:%s", backend, hash)
+			}
+		}
+	}
+	return sourceURI(StateKey{BackendKind: BackendS3, Locator: trimmed})
+}
+
+func isLowerHexToken(value string) bool {
+	if len(value) == 0 || len(value) > 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func liveWarningPartialResult(
 	claim sdk.Claim,
 	source StateKey,
@@ -356,7 +404,17 @@ func liveWarningPartialResult(
 	warningKind string,
 	reason string,
 ) (sdk.Result, error) {
-	safeSource := sourceURI(source)
+	return liveWarningPartialResultForSource(claim, sourceURI(source), observedAt, limits, warningKind, reason)
+}
+
+func liveWarningPartialResultForSource(
+	claim sdk.Claim,
+	safeSource string,
+	observedAt time.Time,
+	limits ResourceUse,
+	warningKind string,
+	reason string,
+) (sdk.Result, error) {
 	payload := buildWarningPayloadMap(warningPayload{
 		WarningKind: warningKind,
 		Reason:      reason,
