@@ -110,7 +110,7 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 	} else if digest != "" {
 		monitor.ObserveSuccess(digest, time.Now().UTC())
 	}
-	logMissingIdentityWarnings(stderr, result)
+	logBlockingWarnings(stderr, result)
 	health, resource := monitor.Snapshot()
 	logHealth(stderr, health, resource)
 	encoder := json.NewEncoder(stdout)
@@ -136,12 +136,13 @@ func firstLine(message string) string {
 	return message
 }
 
-func logMissingIdentityWarnings(stderr io.Writer, result sdk.Result) {
+func logBlockingWarnings(stderr io.Writer, result sdk.Result) {
 	for _, fact := range result.Facts {
 		if fact.Kind != collector.FactKindStateWarning {
 			continue
 		}
-		if fact.Payload["warning_kind"] != collector.WarningKindMissingIdentity {
+		kind := fact.Payload["warning_kind"]
+		if kind != collector.WarningKindMissingIdentity && kind != collector.WarningKindStateMissing {
 			continue
 		}
 		line, err := json.Marshal(map[string]any{

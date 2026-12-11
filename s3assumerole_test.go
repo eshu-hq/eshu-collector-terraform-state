@@ -357,7 +357,7 @@ func TestAssumeRoleErrorClassificationAndRedaction(t *testing.T) {
 	}
 }
 
-func TestReaderForTargetScopeFailsClosedOnUnknownScopeAndSnapshotNoMatchErrors(t *testing.T) {
+func TestReaderForTargetScopeFailsClosedOnUnknownScopeAndSnapshotNoMatchWarnsPartial(t *testing.T) {
 	t.Parallel()
 
 	reader := &HTTPS3Reader{}
@@ -374,8 +374,12 @@ func TestReaderForTargetScopeFailsClosedOnUnknownScopeAndSnapshotNoMatchErrors(t
 	claim := liveTestClaim()
 	claim.Scope = sdk.Scope{ID: "state_snapshot:s3:deadbeef", Kind: "state_snapshot"}
 	fake := &fakeLiveReader{lists: map[string][]string{"b/": {"other/terraform.tfstate"}}}
-	if _, err := CollectLive(context.Background(), claim, live, fake, CollectOptions{ObservedAt: time.Now().UTC()}); err == nil || !strings.Contains(err.Error(), "matched no discovered candidate") {
-		t.Fatalf("CollectLive(state_snapshot no match) error = %v, want matched no discovered candidate", err)
+	result, err := CollectLive(context.Background(), claim, live, fake, CollectOptions{ObservedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatalf("CollectLive(state_snapshot no match) error = %v, want nil partial warning", err)
+	}
+	if result.State != sdk.ResultPartial || len(result.Facts) != 1 || result.Facts[0].Payload["warning_kind"] != WarningKindStateMissing {
+		t.Fatalf("CollectLive(state_snapshot no match) = (%q, %+v), want partial state_missing warning", result.State, result.Facts)
 	}
 }
 
