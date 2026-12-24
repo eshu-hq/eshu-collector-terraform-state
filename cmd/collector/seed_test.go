@@ -16,7 +16,7 @@ import (
 // Regression: `collector seed --dest DIR` must install the binary and
 // manifest instead of falling through to a claim run. Before the seed
 // dispatch existed, the seed init container failed with
-// "open testdata/complete.json: permission denied" on ops-qa.
+// "open testdata/complete.json: permission denied" on staging.
 func TestRunSeedDispatchInstallsBinaryAndManifest(t *testing.T) {
 	dest := t.TempDir()
 	var stdout, stderr strings.Builder

@@ -17,7 +17,7 @@ import (
 // TestParseSDKStdioLiveConfigWithoutSourceInput proves a host-shaped
 // activation request carrying discovery/target_scopes (and no source.input
 // file) parses into a live plan instead of failing with a missing
-// source.input error. This is the ops-qa shape: an s3 backend filter plus
+// source.input error. This is the staging shape: an s3 backend filter plus
 // target scopes, resolved and fetched at claim time.
 func TestParseSDKStdioLiveConfigWithoutSourceInput(t *testing.T) {
 	t.Parallel()
@@ -29,16 +29,16 @@ func TestParseSDKStdioLiveConfigWithoutSourceInput(t *testing.T) {
 			"discovery": map[string]any{
 				"backend_filters": []any{
 					map[string]any{
-						"target_scope_id": "ops-qa-aws",
+						"target_scope_id": "staging-aws",
 						"backend_kind":    "s3",
-						"bucket":          "bg-ops-qa-terraform-state",
+						"bucket":          "example-terraform-state",
 						"region":          "us-east-1",
 					},
 				},
 			},
 			"target_scopes": []any{
 				map[string]any{
-					"target_scope_id":  "ops-qa-aws",
+					"target_scope_id":  "staging-aws",
 					"provider":         "aws",
 					"deployment_mode":  "account_local",
 					"allowed_regions":  []any{"us-east-1"},
@@ -78,7 +78,7 @@ func (stub stubLiveReader) ListKeys(_ context.Context, _, _, _ string) ([]string
 	return []string{"env/terraform.tfstate"}, nil
 }
 
-// TestRunSDKStdioLiveClaimCollects proves the ops-qa host shape collects
+// TestRunSDKStdioLiveClaimCollects proves the staging host shape collects
 // end to end: discovery plus target scopes with no source.input exits 0
 // and emits a complete result instead of the old exit-1 missing-input
 // failure. It is not parallel: it swaps the process-wide reader factory.
@@ -96,16 +96,16 @@ func TestRunSDKStdioLiveClaimCollects(t *testing.T) {
 			"discovery": map[string]any{
 				"backend_filters": []any{
 					map[string]any{
-						"target_scope_id": "ops-qa-aws",
+						"target_scope_id": "staging-aws",
 						"backend_kind":    "s3",
-						"bucket":          "bg-ops-qa-terraform-state",
+						"bucket":          "example-terraform-state",
 						"region":          "us-east-1",
 					},
 				},
 			},
 			"target_scopes": []any{
 				map[string]any{
-					"target_scope_id":  "ops-qa-aws",
+					"target_scope_id":  "staging-aws",
 					"provider":         "aws",
 					"deployment_mode":  "account_local",
 					"allowed_regions":  []any{"us-east-1"},
@@ -156,16 +156,16 @@ func TestRunSDKStdioLiveMissingLineageSurfacesWarning(t *testing.T) {
 			"discovery": map[string]any{
 				"backend_filters": []any{
 					map[string]any{
-						"target_scope_id": "ops-qa-aws",
+						"target_scope_id": "staging-aws",
 						"backend_kind":    "s3",
-						"bucket":          "bg-ops-qa-terraform-state",
+						"bucket":          "example-terraform-state",
 						"region":          "us-east-1",
 					},
 				},
 			},
 			"target_scopes": []any{
 				map[string]any{
-					"target_scope_id":  "ops-qa-aws",
+					"target_scope_id":  "staging-aws",
 					"provider":         "aws",
 					"deployment_mode":  "account_local",
 					"allowed_regions":  []any{"us-east-1"},

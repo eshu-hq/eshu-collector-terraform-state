@@ -78,7 +78,7 @@ func TestHTTPS3ReaderRoundTrip(t *testing.T) {
 	defer server.Close()
 	reader := s3TestReader(server)
 
-	object, err := reader.GetObject(context.Background(), "bg-ops-qa-terraform-state", "env/terraform.tfstate", "us-east-1")
+	object, err := reader.GetObject(context.Background(), "example-terraform-state", "env/terraform.tfstate", "us-east-1")
 	if err != nil {
 		t.Fatalf("GetObject error = %v", err)
 	}
@@ -88,7 +88,7 @@ func TestHTTPS3ReaderRoundTrip(t *testing.T) {
 	if object.ETag != "abc123" {
 		t.Fatalf("ETag = %q, want abc123", object.ETag)
 	}
-	keys, err := reader.ListKeys(context.Background(), "bg-ops-qa-terraform-state", "us-east-1", "")
+	keys, err := reader.ListKeys(context.Background(), "example-terraform-state", "us-east-1", "")
 	if err != nil {
 		t.Fatalf("ListKeys error = %v", err)
 	}

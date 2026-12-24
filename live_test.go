@@ -13,16 +13,16 @@ func opsQALiveConfig() map[string]any {
 		"discovery": map[string]any{
 			"backend_filters": []any{
 				map[string]any{
-					"target_scope_id": "ops-qa-aws",
+					"target_scope_id": "staging-aws",
 					"backend_kind":    "s3",
-					"bucket":          "bg-ops-qa-terraform-state",
+					"bucket":          "example-terraform-state",
 					"region":          "us-east-1",
 				},
 			},
 		},
 		"target_scopes": []any{
 			map[string]any{
-				"target_scope_id":  "ops-qa-aws",
+				"target_scope_id":  "staging-aws",
 				"provider":         "aws",
 				"deployment_mode":  "account_local",
 				"allowed_regions":  []any{"us-east-1"},
@@ -39,20 +39,20 @@ func TestParseLiveConfigOpsQaShape(t *testing.T) {
 
 	live, err := ParseLiveConfig(opsQALiveConfig())
 	if err != nil {
-		t.Fatalf("ParseLiveConfig(ops-qa) error = %v", err)
+		t.Fatalf("ParseLiveConfig(staging) error = %v", err)
 	}
 	if len(live.BackendFilters) != 1 {
 		t.Fatalf("BackendFilters = %+v, want one filter", live.BackendFilters)
 	}
 	filter := live.BackendFilters[0]
-	if filter.Bucket != "bg-ops-qa-terraform-state" || filter.Region != "us-east-1" || filter.BackendKind != BackendS3 {
-		t.Fatalf("filter = %+v, want the ops-qa s3 filter", filter)
+	if filter.Bucket != "example-terraform-state" || filter.Region != "us-east-1" || filter.BackendKind != BackendS3 {
+		t.Fatalf("filter = %+v, want the staging s3 filter", filter)
 	}
-	if len(live.TargetScopes) != 1 || live.TargetScopes[0].TargetScopeID != "ops-qa-aws" {
-		t.Fatalf("TargetScopes = %+v, want ops-qa-aws", live.TargetScopes)
+	if len(live.TargetScopes) != 1 || live.TargetScopes[0].TargetScopeID != "staging-aws" {
+		t.Fatalf("TargetScopes = %+v, want staging-aws", live.TargetScopes)
 	}
 	if !HasLiveDiscovery(opsQALiveConfig()) {
-		t.Fatal("HasLiveDiscovery(ops-qa) = false, want true")
+		t.Fatal("HasLiveDiscovery(staging) = false, want true")
 	}
 	if HasLiveDiscovery(map[string]any{"source": map[string]any{"input": "x"}}) {
 		t.Fatal("HasLiveDiscovery(file) = true, want false")
@@ -95,13 +95,13 @@ func TestResolveLiveCandidatesSeedsAndKeyedFilters(t *testing.T) {
 
 	live := LiveConfig{
 		Seeds: []DiscoverySeed{
-			{Kind: BackendS3, TargetScopeID: "ops-qa-aws", Bucket: "bg-ops-qa-terraform-state", Key: "vpc/terraform.tfstate", Region: "us-east-1"},
+			{Kind: BackendS3, TargetScopeID: "staging-aws", Bucket: "example-terraform-state", Key: "vpc/terraform.tfstate", Region: "us-east-1"},
 		},
 		BackendFilters: []DiscoveryBackendFilter{
-			{TargetScopeID: "ops-qa-aws", BackendKind: BackendS3, Bucket: "bg-ops-qa-terraform-state", Key: "vpc/terraform.tfstate", Region: "us-east-1"},
-			{TargetScopeID: "ops-qa-aws", BackendKind: BackendS3, Bucket: "bg-ops-qa-terraform-state", Key: "app/terraform.tfstate", Region: "us-east-1"},
+			{TargetScopeID: "staging-aws", BackendKind: BackendS3, Bucket: "example-terraform-state", Key: "vpc/terraform.tfstate", Region: "us-east-1"},
+			{TargetScopeID: "staging-aws", BackendKind: BackendS3, Bucket: "example-terraform-state", Key: "app/terraform.tfstate", Region: "us-east-1"},
 		},
-		TargetScopes: []TargetScope{{TargetScopeID: "ops-qa-aws", AllowedRegions: []string{"us-east-1"}, AllowedBackends: []string{"s3"}}},
+		TargetScopes: []TargetScope{{TargetScopeID: "staging-aws", AllowedRegions: []string{"us-east-1"}, AllowedBackends: []string{"s3"}}},
 	}
 	exact, listings, err := ResolveLiveCandidates(live)
 	if err != nil {
@@ -118,7 +118,7 @@ func TestResolveLiveCandidatesSeedsAndKeyedFilters(t *testing.T) {
 }
 
 // TestResolveLiveCandidatesBucketFilterLists proves a bucket-only filter
-// becomes a listing (the ops-qa activation shape) rather than an error.
+// becomes a listing (the staging activation shape) rather than an error.
 func TestResolveLiveCandidatesBucketFilterLists(t *testing.T) {
 	t.Parallel()
 
@@ -141,7 +141,7 @@ func TestResolveLiveCandidatesBucketFilterLists(t *testing.T) {
 func TestResolveLiveCandidatesFailsClosed(t *testing.T) {
 	t.Parallel()
 
-	scopes := []TargetScope{{TargetScopeID: "ops-qa-aws", AllowedRegions: []string{"us-east-1"}, AllowedBackends: []string{"s3"}}}
+	scopes := []TargetScope{{TargetScopeID: "staging-aws", AllowedRegions: []string{"us-east-1"}, AllowedBackends: []string{"s3"}}}
 	cases := map[string]LiveConfig{
 		"empty": {},
 		"bucket-less filter": {
@@ -158,7 +158,7 @@ func TestResolveLiveCandidatesFailsClosed(t *testing.T) {
 			TargetScopes: scopes,
 		},
 		"outside allowlist": {
-			Seeds:        []DiscoverySeed{{Kind: BackendS3, TargetScopeID: "ops-qa-aws", Bucket: "b", Key: "k", Region: "eu-west-1"}},
+			Seeds:        []DiscoverySeed{{Kind: BackendS3, TargetScopeID: "staging-aws", Bucket: "b", Key: "k", Region: "eu-west-1"}},
 			TargetScopes: scopes,
 		},
 		"blank seed kind": {

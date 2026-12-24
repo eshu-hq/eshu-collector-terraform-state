@@ -67,7 +67,7 @@ spec:
         - observed
     # No incident_routing.coverage_warning: the shared component registry
     # enforces one owner per fact kind and dev.eshu.collector.pagerduty owns
-    # it (ops-qa installer conflict, eshu-hq/eshu#8868). Partial reversal of
+    # it (staging installer conflict, eshu-hq/eshu#8868). Partial reversal of
     # the #9195 EXTEND per arbiter verdict (coverage_warning only).
   consumerContracts:
     reducer:
