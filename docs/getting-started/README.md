@@ -26,5 +26,5 @@ in [Diagrams](../diagrams/README.md) and
 
 - Every knob: [Configuration](../reference/configuration.md)
 - What comes out: [Facts](../reference/facts.md)
-- Day-2 work: [Guides](../guides/README.md)
+- Day-2 work: [Operate](../guides/operate.md), [Seed and install](../guides/seed-and-install.md), [Troubleshoot](../guides/troubleshoot.md), and [Release](../guides/release.md)
 - New words and boundaries: [Concepts](../concepts/README.md)

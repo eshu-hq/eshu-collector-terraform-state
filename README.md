@@ -1,9 +1,5 @@
 # eshu-collector-terraform-state
 
-**Status: pre-release.** Eshu core still owns this data in
-production. This repo has no authority to publish facts on its own
-yet.
-
 In a nutshell: this collector reads Terraform state files and
 hands Eshu evidence about what Terraform last applied. Eshu can
 then answer which resources, modules, and outputs a state
@@ -39,6 +35,33 @@ found in applied state.
 - Don't feed it state you can't let it read.
   It redacts before emission, but the process still reads the file.
 
+## Quickstart
+
+```bash
+go run ./cmd/collector --input ./testdata/complete.json
+```
+
+That reads the checked-in state fixture locally, with no AWS access, and prints the collector result. See [Getting started](docs/getting-started/README.md) for what the output means.
+
+## Environment variables
+
+| Variable | Required | Default | What it does |
+|---|---|---|---|
+| `AWS_S3_ENDPOINT` | No | AWS regional endpoints | Trusted S3-compatible base URL (MinIO or offline mirror) |
+| `AWS_STS_ENDPOINT` | No | AWS regional STS endpoint | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges |
+| `ESHU_TERRAFORM_SCHEMA_DIR` | No | Built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
+| `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
+| `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` |
+| `AWS_ROLE_ARN` | For IRSA | Unset | IRSA role ARN, used with `AWS_WEB_IDENTITY_TOKEN_FILE` |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` | For IRSA | Unset | Path to the projected web-identity token file |
+| `AWS_ACCESS_KEY_ID` | For env credentials | Unset | Ambient access key when not using IRSA |
+| `AWS_SECRET_ACCESS_KEY` | For env credentials | Unset | Ambient secret key when not using IRSA |
+| `AWS_SESSION_TOKEN` | No | Unset | Ambient session token for the env credential triple |
+| `COLLECTOR_IMAGE_REF` | No | Unset | Digest-pinned image reference for the `seed` subcommand |
+
+The full table and the least-privilege IAM policy are in [Configuration](docs/reference/configuration.md#environment-variables) and [Credentials and least privilege](docs/reference/configuration.md#credentials-and-least-privilege).
+
 ## How Eshu runs it
 
 The host runs one claim per process invocation.
@@ -57,10 +80,13 @@ Start at the [docs index](docs/README.md). Shortcuts people use most:
 | [Configuration](docs/reference/configuration.md) | Every config field, credentials, and the claim budget |
 | [Facts](docs/reference/facts.md) | The fact kinds it emits, mirroring the manifest |
 | [Diagrams](docs/diagrams/README.md) | Every diagram, with captions and text versions |
+| [Operate](docs/guides/operate.md) | Day-2 operation |
+| [Seed and install](docs/guides/seed-and-install.md) | Install and pin the image |
+| [Troubleshoot](docs/guides/troubleshoot.md) | Claim failures and empty results |
+| [Release](docs/guides/release.md) | Cutting a new version |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Setup, `make ci`, and opening a PR |
 
-Older notes: [PORT_PLAN.md](PORT_PLAN.md) covers the port plan and
-grant/rollback pointers, and [NOT_PORTED.md](NOT_PORTED.md) lists
-what stays in Eshu core.
+For collector authoring and protocol details, see the canonical Eshu docs: [Collector authoring](https://github.com/eshu-hq/eshu/blob/main/docs/public/guides/collector-authoring.md) and [Community extension authoring](https://github.com/eshu-hq/eshu/blob/main/docs/public/extend/community-extension-authoring.md).
 
 ## Related repos
 

@@ -28,6 +28,25 @@ allow-list before it's read.
 | `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (env) | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
 
+## Environment variables
+
+| Variable | Required | Default | What it does |
+|---|---|---|---|
+| `AWS_S3_ENDPOINT` | No | AWS regional endpoints | Trusted S3-compatible base URL (MinIO or offline mirror); see `ResolveS3Endpoint` in `s3endpoint.go` |
+| `AWS_STS_ENDPOINT` | No | `https://sts.<region>.amazonaws.com/` | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges; see `resolveSTSEndpoint` in `s3auth.go` |
+| `ESHU_TERRAFORM_SCHEMA_DIR` | No | Built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
+| `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
+| `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
+| `AWS_ROLE_ARN` | For IRSA | Unset | IRSA role ARN; must be set with `AWS_WEB_IDENTITY_TOKEN_FILE` |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` | For IRSA | Unset | Path to the kubelet-projected web-identity token file |
+| `AWS_ACCESS_KEY_ID` | For env credentials | Unset | Ambient access key when not using IRSA |
+| `AWS_SECRET_ACCESS_KEY` | For env credentials | Unset | Ambient secret key when not using IRSA |
+| `AWS_SESSION_TOKEN` | No | Unset | Ambient session token for the env credential triple |
+| `COLLECTOR_IMAGE_REF` | No | Unset | Digest-pinned image reference for the `seed` subcommand (`cmd/collector/seed.go`) |
+
+No other environment variables are read by the collector. Region comes from claim config (`backend_filters` / `target_scopes`), not from `AWS_REGION` or `AWS_DEFAULT_REGION`.
+
 Local flags mirror the file form: `--input`, `--source-uri`,
 `--previous-digest`, `--max-records`, `--max-payload-bytes`, and
 `--claim-timeout-seconds`. Zero selects the default; negative
@@ -81,9 +100,77 @@ source URIs, logs, error messages, or statuses. Source URIs that
 embed `user:secret@host` or `password=`, `secret=`, or `token=` query
 values are refused.
 
-This repo doesn't name a specific AWS policy, so grant the
-workload identity only read access to the state buckets and
-objects the allow-list names, and stop there.
+The collector's only AWS calls, verified against the code, are S3 `GetObject` (plain `GET` of one exact key in `s3http.go`), S3 `ListObjectsV2` (prefix listing in `s3http.go`), STS `AssumeRoleWithWebIdentity` (IRSA exchange in `s3auth.go`), and STS `AssumeRole` (central mode in `s3assumerole.go`). It never writes, deletes, or mutates bucket policy, and it never sends a `VersionId`, so `s3:GetObjectVersion` is not needed. It makes no KMS call; if a state bucket uses SSE-KMS, AWS requires `kms:Decrypt` on that bucket's KMS key for `GetObject` to succeed, so grant that one action on that one key only in that case (see the conditional statement below).
+
+Grant the workload identity only this read-only policy. Replace `<state-bucket>`, `<state-prefix>`, and `<account-id>` with the allow-listed values:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListStatePrefix",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": ["arn:aws:s3:::<state-bucket>"],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["", "<state-prefix>*"]
+        }
+      }
+    },
+    {
+      "Sid": "ReadStateObjects",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": ["arn:aws:s3:::<state-bucket>/<state-prefix>*"]
+    }
+  ]
+}
+```
+
+The `s3:prefix` condition may be omitted if the whole bucket holds only state, but keep the `Resource` scoped to the one bucket either way. This policy grants zero write, delete, versioning, or bucket-policy-mutation actions: no `s3:PutObject`, `s3:DeleteObject`, `s3:PutBucketPolicy`, or any other action is included.
+
+If, and only if, the state bucket is encrypted with SSE-KMS, add this statement scoped to that bucket's key. SSE-S3 (`AES256`) needs no KMS grant:
+
+```json
+{
+  "Sid": "DecryptStateObjectsWithKMS",
+  "Effect": "Allow",
+  "Action": ["kms:Decrypt"],
+  "Resource": ["arn:aws:kms:<region>:<account-id>:key/<state-bucket-key-id>"],
+  "Condition": {
+    "StringEquals": {
+      "kms:ViaService": "s3.<region>.amazonaws.com"
+    }
+  }
+}
+```
+
+### Central assume-role
+
+When a target scope uses `credential_mode: central_assume_role`, the workload identity also needs permission to assume each target role. Grant only `sts:AssumeRole` on the exact target role ARNs, with the `sts:ExternalId` condition whenever the scope sets `external_id`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AssumeTargetStateRoles",
+      "Effect": "Allow",
+      "Action": ["sts:AssumeRole"],
+      "Resource": ["arn:aws:iam::<target-account-id>:role/<target-role-name>"],
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "<external-id-from-target-scope>"
+        }
+      }
+    }
+  ]
+}
+```
+
+Omit the `Condition` block only for scopes that set no `external_id`. The target role itself needs the read-only S3 policy above in its own account. The IRSA exchange (`sts:AssumeRoleWithWebIdentity`) is authorised by the workload role's trust policy in EKS, not by an identity policy statement, so it needs no entry here.
 
 ## Claim budget
 
