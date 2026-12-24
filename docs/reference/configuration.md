@@ -30,7 +30,7 @@ allow-list before it's read.
 | `COLLECTOR_IMAGE_REF` (env, seed only) | For `collector seed` without `--image-ref` | Unset | Digest-pinned image reference stamped into the seeded manifest |
 | `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Unset uses built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
 | `ESHU_TFSTATE_REDACTION_KEY` (env) | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list (include any built-in names you still want redacted) |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (env) | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
 
 Local flags mirror the file form: `--input`, `--source-uri`,
@@ -66,8 +66,10 @@ dictionary guessing. When unset, the collector generates a 32-byte ephemeral
 CSPRNG key per process (never a hard-coded constant) and reports
 `"redaction_key_mode":"ephemeral"` on its stderr health line alongside
 `"redaction_rule_set_version"`. Optional
-`ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (comma-separated attribute names)
-and `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (default `default-v1`) customize
+`ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (comma-separated attribute names;
+when non-empty, replaces the built-in sensitive key list, so include any
+built-in names you still want redacted) and
+`ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (default `default-v1`) customize
 the redaction policy.
 
 ## Credentials and least privilege

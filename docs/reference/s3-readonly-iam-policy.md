@@ -10,9 +10,15 @@ or changes ACLs, tags, or bucket policy. Grant it reads and nothing else.
 ## Base policy: list plus get, scoped to your state prefix
 
 Replace `example-terraform-state` and `env/` with the bucket and prefix
-your `target_scopes` allow-list names. The `s3:prefix` condition matches
-the `prefix` selector the collector sends on every listing; keep it no
-wider than the state objects you collect.
+named in your `discovery.backend_filters` / `discovery.seeds` (buckets
+and keys live there, not in `target_scopes`: `TargetScope` only carries
+`allowed_regions` and `allowed_backends`). A bucket-only
+`discovery.backend_filters` entry (empty `key`) performs a bucket-root
+`ListObjectsV2` with no `prefix` query parameter, so do not attach an
+`s3:prefix` condition to `s3:ListBucket`: it would deny that listing
+with `403 AccessDenied`. Deployments that use only exact keys
+(`discovery.seeds` or keyed `discovery.backend_filters[].key`) never
+call `ListObjectsV2` and can omit `s3:ListBucket` entirely.
 
 ```json
 {
@@ -22,12 +28,7 @@ wider than the state objects you collect.
       "Sid": "ListStatePrefix",
       "Effect": "Allow",
       "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::example-terraform-state",
-      "Condition": {
-        "StringLike": {
-          "s3:prefix": ["env/*"]
-        }
-      }
+      "Resource": "arn:aws:s3:::example-terraform-state"
     },
     {
       "Sid": "GetStateObjects",
@@ -74,9 +75,36 @@ the central role:
 
 Drop the `Condition` block when the scope sets no `external_id`. The
 central role itself needs the base list/get statements above on its
-state buckets. The IRSA exchange (`AssumeRoleWithWebIdentity` in
-`s3auth.go`) needs no IAM statement: it is granted by the workload
-role's trust policy in EKS, not by an identity permission.
+state buckets. AWS enforces confused-deputy protection through
+`sts:ExternalId` on the central role's trust policy
+(`AssumeRolePolicyDocument`), which must also trust the workload role
+ARN, for example:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TrustWorkloadRoleWithExternalId",
+      "Effect": "Allow",
+      "Principal": {"AWS": "arn:aws:iam::111122223333:role/WorkloadRole"},
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "example-external-id"
+        }
+      }
+    }
+  ]
+}
+```
+
+Replace the `Principal` ARN with the workload role from `AWS_ROLE_ARN`
+(or the environment credential owner) and keep the `sts:ExternalId`
+value identical to the `external_id` in the scope. The IRSA exchange
+(`AssumeRoleWithWebIdentity` in `s3auth.go`) needs no IAM statement:
+it is granted by the workload role's trust policy in EKS, not by an
+identity permission.
 
 ## SSE-KMS buckets: `kms:Decrypt` on the bucket key only
 
@@ -107,6 +135,8 @@ State mutation is never needed, so never grant it: no `s3:PutObject`,
 `s3:DeleteObject`, `s3:PutObjectAcl`, `s3:PutBucketPolicy`,
 `s3:PutBucketTagging`, or any `s3:*` wildcard. No `kms:Encrypt`,
 `kms:GenerateDataKey`, or `kms:*`. No DynamoDB action: the collector
-reads no lock table. Region selection comes from `target_scopes` and
-`backend_filters` in config, not from an AWS region variable, so there
-is no region-scoping statement to write here either.
+reads no lock table. Request region comes from
+`discovery.backend_filters[].region` / `discovery.seeds[].region`
+(validated against `target_scopes[].allowed_regions`, with STS falling
+back to `us-east-1` if blank), not from an AWS region variable, so
+there is no region-scoping statement to write here either.

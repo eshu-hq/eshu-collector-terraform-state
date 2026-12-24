@@ -67,8 +67,10 @@ for the copy-paste JSON.
 ## Environment variables
 
 Every variable the code reads, verified against `os.Getenv` in the
-source. AWS region comes from `target_scopes` config, not the
-environment.
+source. Request region comes from `discovery.backend_filters[].region`
+/ `discovery.seeds[].region` (validated against
+`target_scopes[].allowed_regions`, with STS falling back to `us-east-1`
+if blank), not the environment.
 
 | Variable | Required | Default | What it does |
 |---|---|---|---|
@@ -81,7 +83,7 @@ environment.
 | `AWS_STS_ENDPOINT` | No | Regional STS endpoint | Trusted STS endpoint override for both STS exchanges |
 | `ESHU_TERRAFORM_SCHEMA_DIR` | No | Built-in drift allowlist | Directory of `terraform providers schema -json` bundles; a set-but-bad directory fails closed |
 | `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list (include any built-in names you still want redacted) |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label on the stderr health line |
 | `COLLECTOR_IMAGE_REF` | For `collector seed` without `--image-ref` | Unset | Digest-pinned image reference stamped into the seeded manifest |
 
