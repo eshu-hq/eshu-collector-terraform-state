@@ -5,10 +5,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	sdkseed "github.com/eshu-hq/eshu-sdk/collector/seed"
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
 )
@@ -100,5 +103,53 @@ func TestRunSeedRequiresDest(t *testing.T) {
 	var stdout, stderr strings.Builder
 	if err := run([]string{"seed"}, nil, &stdout, &stderr); err == nil {
 		t.Fatal("seed without --dest succeeded")
+	}
+}
+
+// failingWriter fails every write, standing in for a closed stdout.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
+
+// TestRunSeedSentinels pins the SDK error sentinels runSeed surfaces so a
+// wrapper can map them to exit codes with errors.Is, without echoing the ref.
+func TestRunSeedSentinels(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		args []string
+		want error
+	}{
+		{"missing dest", []string{}, sdkseed.ErrUsage},
+		{"unknown flag", []string{"--nope"}, sdkseed.ErrUsage},
+		{"unexpected argument", []string{"--dest", t.TempDir(), "extra"}, sdkseed.ErrUsage},
+		{"bad image ref", []string{"--dest", t.TempDir(), "--image-ref", "not-a-digest"}, sdkseed.ErrInvalidImageRef},
+	}
+	for _, tc := range cases {
+		err := runSeed(tc.args, &bytes.Buffer{}, func(string) string { return "" })
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: error = %v, want %v", tc.name, err, tc.want)
+		}
+		if err != nil && strings.Contains(err.Error(), "not-a-digest") {
+			t.Errorf("%s: error echoes the image reference: %v", tc.name, err)
+		}
+	}
+	if _, err := sdkseed.StampImageRef([]byte("spec:\n  artifacts: []\n"), "x@sha256:"+strings.Repeat("a", 64)); !errors.Is(err, sdkseed.ErrManifestImage) {
+		t.Fatalf("StampImageRef without an artifact image error = %v, want ErrManifestImage", err)
+	}
+}
+
+// TestRunSeedReportsStdoutWriteFailure proves a failing stdout surfaces as an
+// error after the install, not as a silent success.
+func TestRunSeedReportsStdoutWriteFailure(t *testing.T) {
+	t.Parallel()
+
+	dest := t.TempDir()
+	if err := runSeed([]string{"--dest", dest}, failingWriter{}, func(string) string { return "" }); err == nil {
+		t.Fatal("runSeed with a failing stdout succeeded")
+	}
+	if _, statErr := os.Stat(filepath.Join(dest, "manifest.yaml")); statErr != nil {
+		t.Fatalf("install did not complete before the report write: %v", statErr)
 	}
 }
