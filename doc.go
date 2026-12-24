@@ -10,6 +10,5 @@
 // Boundary: this package imports only the published SDK modules
 // (eshu-sdk/collector, eshu-sdk/factschema). It never imports go/internal,
 // another collector implementation, or any core Postgres/graph/queue handle.
-// Every one of those would fail the import-boundary test and block cutover
-// per #4047.
+// Every one of those would fail the import-boundary test.
 package collector

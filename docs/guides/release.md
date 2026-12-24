@@ -20,6 +20,6 @@ pushes. Artifacts stay digest-pinned; re-pin after a push with
 `scripts/pin-digest.sh`.
 
 Before tagging, run the local gate from
-[Contributing](../contributing/README.md) and re-read
+[CONTRIBUTING.md](../../CONTRIBUTING.md) and re-read
 [manifest.yaml](../../manifest.yaml): the manifest version, the
 git tag, and the pinned image digest must agree.
