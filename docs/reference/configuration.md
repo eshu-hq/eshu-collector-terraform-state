@@ -21,12 +21,6 @@ allow-list before it's read.
 | `config.limits.claimTimeoutSeconds` | No | `300` | Maximum wall-clock seconds for one claim |
 | `config.discovery.backend_filters[]` | For live S3 | None | Bucket, region, backend kind, and target scope to search |
 | `config.target_scopes[]` | For live S3 | None | Allow-list and auth: provider, regions, backends, `deployment_mode`, `credential_mode` (`local_workload_identity` or `central_assume_role`), `role_arn`, `external_id` |
-| `AWS_S3_ENDPOINT` (env) | No | Unset uses AWS regional endpoints | Trusted S3-compatible base URL (MinIO or offline mirror) |
-| `AWS_STS_ENDPOINT` (env) | No | Unset uses the AWS default | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges |
-| `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Unset uses built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
-| `ESHU_TFSTATE_REDACTION_KEY` (env) | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
-| `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (env) | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
 
 ## Environment variables
 
@@ -36,7 +30,7 @@ allow-list before it's read.
 | `AWS_STS_ENDPOINT` | No | `https://sts.<region>.amazonaws.com/` | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges; see `resolveSTSEndpoint` in `s3auth.go` |
 | `ESHU_TERRAFORM_SCHEMA_DIR` | No | Built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
 | `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | `password`, `secret`, `token`, `access_key`, `private_key`, `certificate`, `key_pair` | Comma-separated sensitive attribute names; a non-empty value replaces the built-in list, so include any built-in keys you want to retain |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
 | `AWS_ROLE_ARN` | For IRSA | Unset | IRSA role ARN; must be set with `AWS_WEB_IDENTITY_TOKEN_FILE` |
 | `AWS_WEB_IDENTITY_TOKEN_FILE` | For IRSA | Unset | Path to the kubelet-projected web-identity token file |
@@ -82,7 +76,11 @@ CSPRNG key per process (never a hard-coded constant) and reports
 `"redaction_rule_set_version"`. Optional
 `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (comma-separated attribute names)
 and `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (default `default-v1`) customize
-the redaction policy.
+the redaction policy. Setting `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` to a
+non-empty value replaces the built-in sensitive key list (`password`,
+`secret`, `token`, `access_key`, `private_key`, `certificate`, `key_pair`)
+rather than adding to it, so include any built-in keys you want to retain
+in the value you set.
 
 ## Credentials and least privilege
 
@@ -102,7 +100,7 @@ values are refused.
 
 The collector's only AWS calls, verified against the code, are S3 `GetObject` (plain `GET` of one exact key in `s3http.go`), S3 `ListObjectsV2` (prefix listing in `s3http.go`), STS `AssumeRoleWithWebIdentity` (IRSA exchange in `s3auth.go`), and STS `AssumeRole` (central mode in `s3assumerole.go`). It never writes, deletes, or mutates bucket policy, and it never sends a `VersionId`, so `s3:GetObjectVersion` is not needed. It makes no KMS call; if a state bucket uses SSE-KMS, AWS requires `kms:Decrypt` on that bucket's KMS key for `GetObject` to succeed, so grant that one action on that one key only in that case (see the conditional statement below).
 
-Grant the workload identity only this read-only policy. Replace `<state-bucket>`, `<state-prefix>`, and `<account-id>` with the allow-listed values:
+Grant the workload identity only this read-only policy. Replace `<state-bucket>` and `<state-prefix>` with the allow-listed values:
 
 ```json
 {
@@ -131,7 +129,7 @@ Grant the workload identity only this read-only policy. Replace `<state-bucket>`
 
 The `s3:prefix` condition may be omitted if the whole bucket holds only state, but keep the `Resource` scoped to the one bucket either way. This policy grants zero write, delete, versioning, or bucket-policy-mutation actions: no `s3:PutObject`, `s3:DeleteObject`, `s3:PutBucketPolicy`, or any other action is included.
 
-If, and only if, the state bucket is encrypted with SSE-KMS, add this statement scoped to that bucket's key. SSE-S3 (`AES256`) needs no KMS grant:
+If, and only if, the state bucket is encrypted with SSE-KMS, add this statement scoped to that bucket's key. Replace `<region>`, `<account-id>`, and `<state-bucket-key-id>` with the bucket key's region, account, and key ID. SSE-S3 (`AES256`) needs no KMS grant:
 
 ```json
 {
@@ -149,7 +147,7 @@ If, and only if, the state bucket is encrypted with SSE-KMS, add this statement 
 
 ### Central assume-role
 
-When a target scope uses `credential_mode: central_assume_role`, the workload identity also needs permission to assume each target role. Grant only `sts:AssumeRole` on the exact target role ARNs, with the `sts:ExternalId` condition whenever the scope sets `external_id`:
+When a target scope uses `credential_mode: central_assume_role`, the workload identity also needs permission to assume each target role. Grant only `sts:AssumeRole` on the exact target role ARNs, with the `sts:ExternalId` condition whenever the scope sets `external_id`. Replace `<target-account-id>`, `<target-role-name>`, and `<external-id-from-target-scope>` with the target scope's values:
 
 ```json
 {

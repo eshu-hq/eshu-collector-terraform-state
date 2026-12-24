@@ -51,7 +51,7 @@ That reads the checked-in state fixture locally, with no AWS access, and prints 
 | `AWS_STS_ENDPOINT` | No | AWS regional STS endpoint | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges |
 | `ESHU_TERRAFORM_SCHEMA_DIR` | No | Built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
 | `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated extra attribute names to treat as sensitive |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | `password`, `secret`, `token`, `access_key`, `private_key`, `certificate`, `key_pair` | Comma-separated sensitive attribute names; a non-empty value replaces the built-in list, so include any built-in keys you want to retain |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` |
 | `AWS_ROLE_ARN` | For IRSA | Unset | IRSA role ARN, used with `AWS_WEB_IDENTITY_TOKEN_FILE` |
 | `AWS_WEB_IDENTITY_TOKEN_FILE` | For IRSA | Unset | Path to the projected web-identity token file |
