@@ -55,12 +55,12 @@ config:
   #   ESHU_TFSTATE_REDACTION_RULE_SET_VERSION=default-v1
   # discovery:
   #   backend_filters:
-  #     - target_scope_id: ops-qa-aws
+  #     - target_scope_id: staging-aws
   #       backend_kind: s3
-  #       bucket: bg-ops-qa-terraform-state
+  #       bucket: example-terraform-state
   #       region: us-east-1
   # target_scopes:
-  #   - target_scope_id: ops-qa-aws
+  #   - target_scope_id: staging-aws
   #     provider: aws
   #     deployment_mode: account_local
   #     allowed_regions: [us-east-1]

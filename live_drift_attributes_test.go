@@ -25,8 +25,8 @@ func TestCollectLiveSnapshotPayloadCarriesSerialAndLineage(t *testing.T) {
 	}
 	state := `{"serial": 11, "lineage": "lin-payload", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
 	reader := &fakeLiveReader{
-		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
-		lists:   map[string][]string{"bg-ops-qa-terraform-state/": {"env/terraform.tfstate"}},
+		objects: map[string][]byte{"example-terraform-state/env/terraform.tfstate": []byte(state)},
+		lists:   map[string][]string{"example-terraform-state/": {"env/terraform.tfstate"}},
 	}
 	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
 	if err != nil {
@@ -54,7 +54,7 @@ func TestCollectLiveSnapshotPayloadCarriesSerialAndLineage(t *testing.T) {
 	if got := snapshot.Payload["backend_kind"]; got != "s3" {
 		t.Fatalf("snapshot backend_kind = %#v, want %q", got, "s3")
 	}
-	wantLocatorHash := ScopeLocatorHash(BackendS3, "s3://bg-ops-qa-terraform-state/env/terraform.tfstate")
+	wantLocatorHash := ScopeLocatorHash(BackendS3, "s3://example-terraform-state/env/terraform.tfstate")
 	if got := snapshot.Payload["locator_hash"]; got != wantLocatorHash {
 		t.Fatalf("snapshot locator_hash = %#v, want %q", got, wantLocatorHash)
 	}
@@ -71,8 +71,8 @@ func TestCollectLiveResourcePayloadCarriesAddress(t *testing.T) {
 	}
 	state := `{"serial": 11, "lineage": "lin-payload", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
 	reader := &fakeLiveReader{
-		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
-		lists:   map[string][]string{"bg-ops-qa-terraform-state/": {"env/terraform.tfstate"}},
+		objects: map[string][]byte{"example-terraform-state/env/terraform.tfstate": []byte(state)},
+		lists:   map[string][]string{"example-terraform-state/": {"env/terraform.tfstate"}},
 	}
 	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
 	if err != nil {
@@ -105,8 +105,8 @@ func TestCollectLivePreservesSchemaCoveredDriftAttributes(t *testing.T) {
 	}
 	state := `{"serial": 11, "lineage": "lin-attrs", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "logs", "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]", "instances": [{"attributes": {"acl": "private", "bucket": "eshu-drift-e-logs", "server_side_encryption_configuration": [{"rule": [{"apply_server_side_encryption_by_default": [{"sse_algorithm": "aws:kms"}]}]}]}}]}]}`
 	reader := &fakeLiveReader{
-		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
-		lists:   map[string][]string{"bg-ops-qa-terraform-state/": {"env/terraform.tfstate"}},
+		objects: map[string][]byte{"example-terraform-state/env/terraform.tfstate": []byte(state)},
+		lists:   map[string][]string{"example-terraform-state/": {"env/terraform.tfstate"}},
 	}
 	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
 	if err != nil {
@@ -164,8 +164,8 @@ func TestCollectLiveDropsHardSensitiveAndFlagsUncoveredTypes(t *testing.T) {
 		{"mode": "managed", "type": "aws_made_up_thing", "name": "x", "instances": [{"attributes": {"anything": "secret-val"}}]}
 	]}`
 	reader := &fakeLiveReader{
-		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
-		lists:   map[string][]string{"bg-ops-qa-terraform-state/": {"env/terraform.tfstate"}},
+		objects: map[string][]byte{"example-terraform-state/env/terraform.tfstate": []byte(state)},
+		lists:   map[string][]string{"example-terraform-state/": {"env/terraform.tfstate"}},
 	}
 	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
 	if err != nil {

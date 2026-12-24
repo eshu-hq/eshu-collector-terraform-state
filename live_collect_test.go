@@ -211,7 +211,7 @@ func TestCollectLiveTransientBecomesRetryable(t *testing.T) {
 	assertHostAccepts(t, result)
 }
 
-// TestCollectLiveBucketListingCollectsKeys proves the ops-qa shape end to end:
+// TestCollectLiveBucketListingCollectsKeys proves the staging shape end to end:
 // a bucket filter resolves a single key, validates schema, and detects unchanged serials.
 func TestCollectLiveBucketListingCollectsKeys(t *testing.T) {
 	t.Parallel()
@@ -222,8 +222,8 @@ func TestCollectLiveBucketListingCollectsKeys(t *testing.T) {
 	}
 	state := `{"serial": 5, "lineage": "lin-opsqa", "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "one", "instances": [{}]}]}`
 	reader := &fakeLiveReader{
-		objects: map[string][]byte{"bg-ops-qa-terraform-state/env/terraform.tfstate": []byte(state)},
-		lists:   map[string][]string{"bg-ops-qa-terraform-state/": {"env/terraform.tfstate"}},
+		objects: map[string][]byte{"example-terraform-state/env/terraform.tfstate": []byte(state)},
+		lists:   map[string][]string{"example-terraform-state/": {"env/terraform.tfstate"}},
 	}
 	result, err := CollectLive(context.Background(), liveTestClaim(), live, reader, CollectOptions{ObservedAt: time.Now().UTC()})
 	if err != nil {

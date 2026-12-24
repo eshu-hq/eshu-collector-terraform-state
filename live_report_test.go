@@ -25,8 +25,8 @@ const liveStateFixture = `{
 			"provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
 			"instances": [{
 				"attributes": {
-					"arn": "arn:aws:s3:::bg-ops-qa-terraform-state",
-					"bucket": "bg-ops-qa-terraform-state",
+					"arn": "arn:aws:s3:::example-terraform-state",
+					"bucket": "example-terraform-state",
 					"acl": "private",
 					"secret_token": "hunter2"
 				}
@@ -83,7 +83,7 @@ func TestCollectRedactsSecretsAndPreservesJoinKeys(t *testing.T) {
 	if managedAttrs["acl"] != "private" {
 		t.Fatalf("managed attributes[acl] = %#v, want private", managedAttrs["acl"])
 	}
-	if managedAttrs["arn"] != "arn:aws:s3:::bg-ops-qa-terraform-state" {
+	if managedAttrs["arn"] != "arn:aws:s3:::example-terraform-state" {
 		t.Fatalf("managed attributes[arn] = %#v, want raw arn", managedAttrs["arn"])
 	}
 	if !IsRedactedValue(managedAttrs["bucket"]) {
