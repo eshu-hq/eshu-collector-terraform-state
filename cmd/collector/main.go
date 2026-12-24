@@ -16,6 +16,8 @@ import (
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/health"
+	"github.com/eshu-hq/eshu-sdk/collector/stdio"
 )
 
 type sdkRequest struct {
@@ -61,14 +63,14 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 	if *claimTimeoutSeconds > 0 {
 		limits.ClaimTimeoutSeconds = *claimTimeoutSeconds
 	}
-	// The health monitor is the operator signal behind health.go: every
+	// The health monitor is the operator signal behind the SDK health monitor: every
 	// outcome below is observed, and the snapshot line on stderr carries
 	// liveness, freshness, failure, and retry state. Adopters graduate this
 	// to their logs/metrics/status endpoint; the shape stays the same.
 	// The monitor reports the effective limits for the mode in use, and
 	// collection runs under a wall-time bound in both modes: breaching it
 	// fails the run instead of emitting late evidence.
-	monitor := collector.NewMonitor()
+	monitor := health.NewMonitor(collector.DefaultResourceUse())
 	var result sdk.Result
 	var err error
 	if *sdkStdio {
@@ -85,9 +87,9 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 	}
 	monitor.SetResource(limits)
 	if err != nil {
-		monitor.ObserveFailure(firstLine(err.Error()))
-		health, resource := monitor.Snapshot()
-		logHealth(stderr, health, resource)
+		monitor.ObserveFailure(stdio.FirstLine(err.Error()))
+		snapshot, resource := monitor.Snapshot()
+		logHealth(stderr, snapshot, resource)
 		return err
 	}
 	// Only Complete/Partial outcomes record LastSuccessAt and update the
@@ -106,34 +108,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 		}
 	}
 	if result.State == sdk.ResultTerminal {
-		monitor.ObserveFailure(terminalCause(result))
+		monitor.ObserveFailure(stdio.TerminalCause(result))
 	} else if digest != "" {
 		monitor.ObserveSuccess(digest, time.Now().UTC())
 	}
 	logBlockingWarnings(stderr, result)
-	health, resource := monitor.Snapshot()
-	logHealth(stderr, health, resource)
+	snapshot, resource := monitor.Snapshot()
+	logHealth(stderr, snapshot, resource)
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(result)
-}
-
-// terminalCause propagates the terminal failure class for operator
-// visibility instead of a static string.
-func terminalCause(result sdk.Result) string {
-	for _, status := range result.Statuses {
-		if strings.TrimSpace(status.FailureClass) != "" {
-			return firstLine(status.FailureClass)
-		}
-	}
-	return "claim-terminal"
-}
-
-func firstLine(message string) string {
-	if i := strings.IndexByte(message, '\n'); i >= 0 {
-		return message[:i]
-	}
-	return message
 }
 
 func logBlockingWarnings(stderr io.Writer, result sdk.Result) {
@@ -159,7 +143,7 @@ func logBlockingWarnings(stderr io.Writer, result sdk.Result) {
 	}
 }
 
-func logHealth(stderr io.Writer, health collector.Health, resource collector.ResourceUse) {
+func logHealth(stderr io.Writer, snapshot health.Health, resource collector.ResourceUse) {
 	// Error and digest strings here never carry credentials: collection
 	// errors never echo URIs or payloads, and digests are opaque hashes.
 	keyMode := "configured"
@@ -167,7 +151,7 @@ func logHealth(stderr io.Writer, health collector.Health, resource collector.Res
 		keyMode = "ephemeral"
 	}
 	line, err := json.Marshal(map[string]any{
-		"health":                     health,
+		"health":                     snapshot,
 		"resource":                   resource,
 		"redaction_key_mode":         keyMode,
 		"redaction_rule_set_version": collector.DefaultRedactionRuleSet().Version(),
@@ -203,7 +187,7 @@ func collectLocalFlags(inputPath, sourceURI, previousDigest string, limits colle
 // collectWithTimeout bounds one local-flags claim's wall time: a
 // collection that outruns ClaimTimeoutSeconds fails the run instead of
 // emitting late evidence. Single-shot mode performs no retries; adopters
-// adding a retry loop bound it with Monitor.ObserveRetryNevertheless.
+// adding a retry loop bound it with Monitor.ObserveRetryAttempt.
 func collectWithTimeout(inputPath, sourceURI, previousDigest string, limits collector.ResourceUse) (sdk.Result, error) {
 	return runWithTimeout(func() (sdk.Result, error) {
 		return collectLocalFlags(inputPath, sourceURI, previousDigest, limits)
@@ -264,20 +248,11 @@ var liveReaderFactory = func() (collector.SourceReader, error) {
 // and enforce their wall-time bound around the collect step.
 func parseSDKStdio(stdin io.Reader) (stdioPlan, error) {
 	var request sdkRequest
-	decoder := json.NewDecoder(stdin)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		return stdioPlan{}, fmt.Errorf("decode SDK request: %w", err)
+	if err := stdio.DecodeRequest(stdin, &request); err != nil {
+		return stdioPlan{}, err
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return stdioPlan{}, fmt.Errorf("decode SDK request: trailing JSON value")
-		}
-		return stdioPlan{}, fmt.Errorf("decode SDK request trailer: %w", err)
-	}
-	if strings.TrimSpace(request.ProtocolVersion) != sdk.ProtocolVersionV1Alpha1 {
-		return stdioPlan{}, fmt.Errorf("protocol_version %q is unsupported", request.ProtocolVersion)
+	if err := stdio.RequireProtocol(request.ProtocolVersion, sdk.ProtocolVersionV1Alpha1); err != nil {
+		return stdioPlan{}, err
 	}
 	// A present source.input keeps the file path; a live activation
 	// (discovery/target_scopes, no input) resolves and fetches S3 state
