@@ -5,7 +5,11 @@ package collector
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
+
+	sdk "github.com/eshu-hq/eshu-sdk/collector"
 )
 
 // failingReader simulates a broken CSPRNG: every read fails.
@@ -49,5 +53,30 @@ func TestDefaultRedactionKeyFailsClosedOnCSPRNGFailure(t *testing.T) {
 	key := DefaultRedactionKey()
 	if !key.IsZero() {
 		t.Fatal("DefaultRedactionKey() with failing CSPRNG = non-zero key, want zero (fail closed)")
+	}
+
+	claim := sdk.Claim{
+		ComponentID:   ComponentID,
+		InstanceID:    "terraform-state-primary",
+		CollectorKind: CollectorKind,
+		SourceSystem:  SourceSystem,
+		Scope:         sdk.Scope{ID: "component:terraform-state-primary", Kind: "component"},
+		GenerationID:  "generation-csprng-fail",
+	}
+	if _, err := Collect(claim, strings.NewReader(`{"version":4}`), CollectOptions{
+		SourceURI:  "s3://bucket/csprng-fail.tfstate",
+		ObservedAt: time.Date(2026, 4, 20, 0, 0, 0, 0, time.UTC),
+	}); err == nil {
+		t.Fatal("Collect() with failing CSPRNG = nil error, want fail-closed error")
+	}
+
+	// Restoring a healthy CSPRNG must recover because the failed attempt was not cached.
+	ephemeralKeyMu.Lock()
+	ephemeralKeyRandReader = origReader
+	ephemeralKeyMu.Unlock()
+
+	recovered := DefaultRedactionKey()
+	if recovered.IsZero() {
+		t.Fatal("DefaultRedactionKey() after restoring CSPRNG = zero key, want non-zero recovered key")
 	}
 }
