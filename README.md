@@ -1,11 +1,11 @@
 # eshu-collector-terraform-state
 
-In a nutshell: this collector reads Terraform state files and
-hands Eshu evidence about what Terraform last applied. Eshu can
-then answer which resources, modules, and outputs a state
-snapshot records. The collector only collects and returns
-evidence; it doesn't store anything itself and never runs
-Terraform.
+This collector reads Terraform state files and returns redacted
+evidence about what Terraform last applied; it stores nothing
+itself and never runs Terraform. In Eshu's context graph, that
+applied-state evidence bridges source infrastructure-as-code
+modules with live cloud resources and the services that run on
+them, supporting end-to-end supply-chain and ownership tracing.
 
 ```mermaid
 flowchart LR
@@ -45,7 +45,10 @@ never commits facts itself.
 
 ## Documentation
 
-Start at the [docs index](docs/README.md). Shortcuts people use most:
+Start at this repo's [docs index](docs/README.md), or go back to
+the [central Eshu documentation](https://github.com/eshu-hq/eshu/blob/main/docs/public/index.md)
+(including the [Terraform State Collector overview](https://github.com/eshu-hq/eshu/blob/main/docs/public/services/collector-terraform-state.md)).
+Shortcuts people use most:
 
 | Page | What you'll find there |
 |---|---|
@@ -55,14 +58,16 @@ Start at the [docs index](docs/README.md). Shortcuts people use most:
 | [Diagrams](docs/diagrams/README.md) | Every diagram, with captions and text versions |
 | [S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md) | The least-privilege policy for live S3 reads |
 
-## Least-privilege AWS access
+## Required permissions and least-privilege IAM policy
 
-Live S3 reads need exactly two permissions: `s3:ListBucket` on the
-state bucket and `s3:GetObject` on the state prefix. The collector
-never writes state. Cross-account scopes add `sts:AssumeRole` on the
-central role; SSE-KMS buckets add `kms:Decrypt` on the bucket key.
-See the [S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md)
-for the copy-paste JSON.
+Live S3 reads need two read permissions: `s3:ListBucket` on the
+state bucket (omittable when configuring exact object keys only)
+and `s3:GetObject` on the state prefix. The collector never
+writes, deletes, or locks state. Cross-account scopes add
+`sts:AssumeRole` on the central role; SSE-KMS buckets add
+`kms:Decrypt` on the bucket key. See the
+[S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md)
+for copy-paste JSON statements and trust policy examples.
 
 ## Environment variables
 
@@ -98,7 +103,7 @@ reference.
 - [eshu](https://github.com/eshu-hq/eshu), Eshu core
 - [eshu-sdk](https://github.com/eshu-hq/eshu-sdk), collector and fact-schema contracts
 - [eshu-deploy](https://github.com/eshu-hq/eshu-deploy), deployment charts and activations
-- [Collector and Reducer Readiness](https://github.com/eshu-hq/eshu/blob/main/docs/public/reference/collector-reducer-readiness.md), [Start Here](https://github.com/eshu-hq/eshu/blob/main/docs/public/start-here.md), and the 31-repo [Repository Map](https://github.com/eshu-hq/eshu/blob/main/REPOSITORIES.md).
+- [Central Eshu documentation](https://github.com/eshu-hq/eshu/blob/main/docs/public/index.md), [Start Here](https://github.com/eshu-hq/eshu/blob/main/docs/public/start-here.md), [Collector and Reducer Readiness](https://github.com/eshu-hq/eshu/blob/main/docs/public/reference/collector-reducer-readiness.md), and the [Repository Map](https://github.com/eshu-hq/eshu/blob/main/REPOSITORIES.md)
 - Writing a collector: [Collector authoring](https://github.com/eshu-hq/eshu/blob/main/docs/public/guides/collector-authoring.md) and [Wire up a collector](https://github.com/eshu-hq/eshu-sdk/blob/main/docs/guides/wire-up-a-collector.md).
 
 ## Development
