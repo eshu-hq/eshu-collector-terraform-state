@@ -63,14 +63,19 @@ func TestDefaultRedactionKeyFailsClosedOnCSPRNGFailure(t *testing.T) {
 		Scope:         sdk.Scope{ID: "component:terraform-state-primary", Kind: "component"},
 		GenerationID:  "generation-csprng-fail",
 	}
-	if _, err := Collect(claim, strings.NewReader(`{"version":4}`), CollectOptions{
+	validState := `{"version":4,"terraform_version":"1.9.5","serial":1,"lineage":"11111111-2222-3333-4444-555555555555","outputs":{},"resources":[]}`
+	opts := CollectOptions{
 		SourceURI:  "s3://bucket/csprng-fail.tfstate",
 		ObservedAt: time.Date(2026, 4, 20, 0, 0, 0, 0, time.UTC),
-	}); err == nil {
-		t.Fatal("Collect() with failing CSPRNG = nil error, want fail-closed error")
+	}
+	if _, err := Collect(claim, strings.NewReader(validState), opts); err == nil {
+		t.Fatal("Collect() with failing CSPRNG = nil error, want fail-closed redaction-key error")
+	} else if !strings.Contains(strings.ToLower(err.Error()), "redaction key") {
+		t.Fatalf("Collect() error = %q, want error mentioning redaction key", err)
 	}
 
-	// Restoring a healthy CSPRNG must recover because the failed attempt was not cached.
+	// Restoring a healthy CSPRNG must recover because the failed attempt was not cached,
+	// and the exact same state fixture must now succeed.
 	ephemeralKeyMu.Lock()
 	ephemeralKeyRandReader = origReader
 	ephemeralKeyMu.Unlock()
@@ -78,5 +83,8 @@ func TestDefaultRedactionKeyFailsClosedOnCSPRNGFailure(t *testing.T) {
 	recovered := DefaultRedactionKey()
 	if recovered.IsZero() {
 		t.Fatal("DefaultRedactionKey() after restoring CSPRNG = zero key, want non-zero recovered key")
+	}
+	if _, err := Collect(claim, strings.NewReader(validState), opts); err != nil {
+		t.Fatalf("Collect() after CSPRNG recovery = %v, want nil error on valid state fixture", err)
 	}
 }
