@@ -7,7 +7,7 @@ change.
 
 ## Local checks
 
-You need Go (see `go.mod`), `golangci-lint` v2.12.2, and Docker for the
+You need Go (see `go.mod`), `golangci-lint` v2.13.0, and Docker for the
 image lane.
 
 ```sh
