@@ -4,24 +4,22 @@
 package collector
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"unicode"
+
+	sdkredact "github.com/eshu-hq/eshu-sdk/collector/redact"
 )
 
 const (
-	redactMarkerPrefix = "redacted:hmac-sha256:"
+	// redactMarkerPrefix is the persisted keyed marker format, shared with the SDK.
+	redactMarkerPrefix = sdkredact.Prefix
+	// redactUnknownLabel normalizes blank reason/source labels. The SDK does
+	// not export its copy, so the literal stays here.
 	redactUnknownLabel = "unknown"
 
 	// ReasonKnownSensitiveKey marks a caller-provided or SDK-flagged sensitive field match.
@@ -57,8 +55,8 @@ type RedactionKey struct {
 // Blank key material is rejected because unkeyed redaction markers are vulnerable
 // to offline guessing for low-entropy values.
 func NewRedactionKey(material []byte) (RedactionKey, error) {
-	if len(strings.TrimSpace(string(material))) == 0 {
-		return RedactionKey{}, fmt.Errorf("redaction key material must not be blank")
+	if _, err := sdkredact.NewKey(material); err != nil {
+		return RedactionKey{}, err
 	}
 	copied := make([]byte, len(material))
 	copy(copied, material)
@@ -76,19 +74,29 @@ var (
 	ephemeralKeyRandReader io.Reader = rand.Reader
 )
 
-func generateEphemeralRedactionKey(r io.Reader) []byte {
+// generateEphemeralRedactionKey draws 32 bytes from r. A read failure is
+// returned as an error: library code must not panic.
+func generateEphemeralRedactionKey(r io.Reader) ([]byte, error) {
 	buf := make([]byte, 32)
 	if _, err := io.ReadFull(r, buf); err != nil {
-		panic(fmt.Sprintf("generate ephemeral terraform state redaction key: %v", err))
+		return nil, fmt.Errorf("generate ephemeral terraform state redaction key: %w", err)
 	}
-	return buf
+	return buf, nil
 }
 
+// ephemeralRedactionKeyMaterial returns the process-scoped fallback key,
+// generating it once from ephemeralKeyRandReader. A CSPRNG failure returns nil
+// without caching so a later call can retry; DefaultRedactionKey then yields a
+// zero key that option validation rejects with a plain error.
 func ephemeralRedactionKeyMaterial() []byte {
 	ephemeralKeyMu.Lock()
 	defer ephemeralKeyMu.Unlock()
 	if len(ephemeralKeyMaterial) == 0 {
-		ephemeralKeyMaterial = generateEphemeralRedactionKey(ephemeralKeyRandReader)
+		buf, err := generateEphemeralRedactionKey(ephemeralKeyRandReader)
+		if err != nil {
+			return nil
+		}
+		ephemeralKeyMaterial = buf
 	}
 	copied := make([]byte, len(ephemeralKeyMaterial))
 	copy(copied, ephemeralKeyMaterial)
@@ -103,7 +111,8 @@ func IsDefaultRedactionKeyEphemeral() bool {
 
 // DefaultRedactionKey returns a non-zero redaction key from
 // ESHU_TFSTATE_REDACTION_KEY when set, or a process-unique CSPRNG key when
-// unset (never a hard-coded public constant).
+// unset (never a hard-coded public constant). When the CSPRNG is unreadable it
+// returns a zero key so callers fail closed at option validation.
 func DefaultRedactionKey() RedactionKey {
 	if raw := strings.TrimSpace(os.Getenv("ESHU_TFSTATE_REDACTION_KEY")); raw != "" {
 		return RedactionKey{material: []byte(raw)}
@@ -112,55 +121,39 @@ func DefaultRedactionKey() RedactionKey {
 }
 
 // RedactionValue is a redaction result that can replace a sensitive scalar in
-// facts, maps, logs, or spans without retaining raw secret material.
-type RedactionValue struct {
-	Marker string `json:"marker"`
-	Reason string `json:"reason"`
-	Source string `json:"source"`
+// facts, maps, logs, or spans without retaining raw secret material. It aliases
+// the SDK marker value so markers stay wire-compatible across collectors.
+type RedactionValue = sdkredact.Value
+
+// toSDKKey converts local key material to the shared SDK key type. A zero key
+// maps to the SDK zero key, which preserves the legacy unkeyed marker shape;
+// callers reject zero keys before source acquisition.
+func toSDKKey(key RedactionKey) sdkredact.Key {
+	sdkKey, err := sdkredact.NewKey(key.material)
+	if err != nil {
+		return sdkredact.Key{}
+	}
+	return sdkKey
 }
 
 // RedactString redacts a sensitive string into a deterministic non-secret marker.
 func RedactString(raw string, reason string, source string, key RedactionKey) RedactionValue {
-	return RedactBytes([]byte(raw), reason, source, key)
+	return sdkredact.String(raw, reason, source, toSDKKey(key))
 }
 
 // RedactBytes redacts sensitive bytes into a deterministic non-secret marker.
 func RedactBytes(raw []byte, reason string, source string, key RedactionKey) RedactionValue {
-	normalizedReason := normalizeRedactContext(reason)
-	normalizedSource := normalizeRedactContext(source)
-	return RedactionValue{
-		Marker: redactMarker(raw, normalizedReason, normalizedSource, key),
-		Reason: normalizedReason,
-		Source: normalizedSource,
-	}
+	return sdkredact.Bytes(raw, reason, source, toSDKKey(key))
 }
 
 // RedactScalar redacts a sensitive scalar into a deterministic non-secret marker.
 func RedactScalar(raw any, reason string, source string, key RedactionKey) RedactionValue {
-	rawBytes, ok := scalarBytes(raw)
-	if !ok {
-		rawBytes = []byte("unsupported")
-	}
-	return RedactBytes(rawBytes, reason, source, key)
+	return sdkredact.Scalar(raw, reason, source, toSDKKey(key))
 }
 
 // IsRedactedValue reports whether v is the JSON round-trip shape of a RedactionValue.
 func IsRedactedValue(v any) bool {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	marker, ok := m["marker"].(string)
-	if !ok || !strings.HasPrefix(marker, redactMarkerPrefix) {
-		return false
-	}
-	if _, ok := m["reason"].(string); !ok {
-		return false
-	}
-	if _, ok := m["source"].(string); !ok {
-		return false
-	}
-	return true
+	return sdkredact.IsRedactedValue(v)
 }
 
 func redactionMap(value RedactionValue) map[string]any {
@@ -171,83 +164,12 @@ func redactionMap(value RedactionValue) map[string]any {
 	}
 }
 
-func redactMarker(raw []byte, reason string, source string, key RedactionKey) string {
-	sum := hmac.New(sha256.New, key.material)
-	writeRedactField(sum, []byte("redact.v1"))
-	writeRedactField(sum, []byte(reason))
-	writeRedactField(sum, []byte(source))
-	writeRedactField(sum, raw)
-	return redactMarkerPrefix + hex.EncodeToString(sum.Sum(nil))
-}
-
 func normalizeRedactContext(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return redactUnknownLabel
 	}
 	return value
-}
-
-type textMarshaler interface {
-	MarshalText() ([]byte, error)
-}
-
-func scalarBytes(raw any) ([]byte, bool) {
-	switch typed := raw.(type) {
-	case nil:
-		return []byte(""), true
-	case string:
-		return []byte(typed), true
-	case []byte:
-		return typed, true
-	case bool:
-		return []byte(strconv.FormatBool(typed)), true
-	case int:
-		return []byte(strconv.FormatInt(int64(typed), 10)), true
-	case int8:
-		return []byte(strconv.FormatInt(int64(typed), 10)), true
-	case int16:
-		return []byte(strconv.FormatInt(int64(typed), 10)), true
-	case int32:
-		return []byte(strconv.FormatInt(int64(typed), 10)), true
-	case int64:
-		return []byte(strconv.FormatInt(typed, 10)), true
-	case uint:
-		return []byte(strconv.FormatUint(uint64(typed), 10)), true
-	case uint8:
-		return []byte(strconv.FormatUint(uint64(typed), 10)), true
-	case uint16:
-		return []byte(strconv.FormatUint(uint64(typed), 10)), true
-	case uint32:
-		return []byte(strconv.FormatUint(uint64(typed), 10)), true
-	case uint64:
-		return []byte(strconv.FormatUint(typed, 10)), true
-	case float32:
-		return []byte(strconv.FormatFloat(float64(typed), 'g', -1, 32)), true
-	case float64:
-		if math.IsNaN(typed) {
-			return []byte("NaN"), true
-		}
-		return []byte(strconv.FormatFloat(typed, 'g', -1, 64)), true
-	case json.Number:
-		return []byte(typed.String()), true
-	case textMarshaler:
-		encoded, err := typed.MarshalText()
-		return encoded, err == nil
-	default:
-		return nil, false
-	}
-}
-
-type fieldWriter interface {
-	Write([]byte) (int, error)
-}
-
-func writeRedactField(writer fieldWriter, value []byte) {
-	var length [8]byte
-	binary.BigEndian.PutUint64(length[:], uint64(len(value)))
-	_, _ = writer.Write(length[:])
-	_, _ = writer.Write(value)
 }
 
 // SchemaTrust describes whether the caller has reliable schema coverage for a field.

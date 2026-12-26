@@ -1,6 +1,6 @@
 # Local parity for the CI lanes lint/test/race. CI adds shell, image,
 # govulncheck, gosec, and actionlint; see .github/workflows/ci.yml.
-# Needs: go (version in go.mod), golangci-lint v2.12.2 (same binary Eshu
+# Needs: go (version in go.mod), golangci-lint v2.13.0 (same binary Eshu
 # uses), git (for the 500-line cap file list).
 
 COVERAGE_FLOOR ?= 80.7
