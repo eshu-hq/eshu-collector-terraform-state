@@ -158,7 +158,7 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 			}
 			instance.Deposed = strings.TrimSpace(deposed)
 		case "attributes":
-			readAttributes, err := p.readAttributeValues(schemaType)
+			readAttributes, err := p.readAttributeValues(resource.Provider, schemaType)
 			if err != nil {
 				return err
 			}
@@ -185,8 +185,8 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 	if err := p.emitAppliedIncidentRoutingEvidence(resource, address, attributes, sensitiveAttrs); err != nil {
 		return err
 	}
-	p.recordUncoveredResourceType(schemaType)
-	classifiedAttributes, factRedactions, err := p.classifyAttributes(schemaType, address, attributes, sensitiveAttrs)
+	p.recordUncoveredResourceTypeForProvider(resource.Provider, schemaType)
+	classifiedAttributes, factRedactions, err := p.classifyAttributes(resource.Provider, schemaType, address, attributes, sensitiveAttrs)
 	if err != nil {
 		return err
 	}
@@ -195,7 +195,7 @@ func (p *stateParser) readInstance(resource resourceContext, instanceIndex int) 
 		instance,
 		instanceIndex,
 		classifiedAttributes,
-		p.correlationAnchors(schemaType, address, attributes, sensitiveAttrs),
+		p.correlationAnchors(resource.Provider, schemaType, address, attributes, sensitiveAttrs),
 		factRedactions,
 	)
 }

@@ -8,10 +8,11 @@ import (
 	"strings"
 )
 
-// candidateFromSeed resolves one exact candidate from one operator seed. It
-// ports the in-tree candidateFromSeed for the local and s3 families.
+// candidateFromSeed resolves one exact candidate from one operator seed across
+// local, s3, gcs, azurerm, and remote (cloud alias) backends.
 func candidateFromSeed(seed DiscoverySeed) (DiscoveryCandidate, error) {
-	switch seed.Kind {
+	kind := normalizeBackendKind(string(seed.Kind))
+	switch kind {
 	case BackendLocal:
 		if seed.Path == "" {
 			return DiscoveryCandidate{}, fmt.Errorf("local path must not be blank")
@@ -48,6 +49,70 @@ func candidateFromSeed(seed DiscoverySeed) (DiscoveryCandidate, error) {
 			TargetScopeID: seed.TargetScopeID,
 			Region:        seed.Region,
 		}, nil
+	case BackendGCS:
+		if seed.Bucket == "" {
+			return DiscoveryCandidate{}, fmt.Errorf("gcs bucket must not be blank")
+		}
+		object := joinSeedObject(seed.Prefix, seed.Key)
+		if object == "" {
+			return DiscoveryCandidate{}, fmt.Errorf("gcs key must not be blank")
+		}
+		if strings.HasSuffix(object, "/") {
+			return DiscoveryCandidate{}, fmt.Errorf("gcs key must name an exact object")
+		}
+		return DiscoveryCandidate{
+			State: StateKey{
+				BackendKind: BackendGCS,
+				Locator:     "gs://" + seed.Bucket + "/" + object,
+				VersionID:   seed.VersionID,
+			},
+			TargetScopeID: seed.TargetScopeID,
+		}, nil
+	case BackendAzureRM:
+		if !isValidAzureStorageAccount(seed.StorageAccountName) {
+			return DiscoveryCandidate{}, fmt.Errorf("azurerm storage_account_name must be 3-24 lowercase alphanumeric characters")
+		}
+		if seed.ContainerName == "" {
+			return DiscoveryCandidate{}, fmt.Errorf("azurerm container_name must not be blank")
+		}
+		object := joinSeedObject(seed.Prefix, seed.Key)
+		if object == "" {
+			return DiscoveryCandidate{}, fmt.Errorf("azurerm key must not be blank")
+		}
+		if strings.HasSuffix(object, "/") {
+			return DiscoveryCandidate{}, fmt.Errorf("azurerm key must name an exact object")
+		}
+		return DiscoveryCandidate{
+			State: StateKey{
+				BackendKind: BackendAzureRM,
+				Locator:     "azurerm://" + seed.StorageAccountName + "/" + seed.ContainerName + "/" + object,
+				VersionID:   seed.VersionID,
+			},
+			TargetScopeID: seed.TargetScopeID,
+		}, nil
+	case BackendRemote:
+		hostname := strings.ToLower(strings.TrimSpace(seed.Hostname))
+		if hostname == "" {
+			hostname = DefaultTFEHostname
+		}
+		if err := validateTFEHostname(hostname); err != nil {
+			return DiscoveryCandidate{}, err
+		}
+		if seed.Organization == "" || strings.Contains(seed.Organization, "/") {
+			return DiscoveryCandidate{}, fmt.Errorf("remote organization must not be blank")
+		}
+		if seed.Workspace == "" || strings.Contains(seed.Workspace, "/") {
+			return DiscoveryCandidate{}, fmt.Errorf("remote workspace must not be blank")
+		}
+		return DiscoveryCandidate{
+			State: StateKey{
+				BackendKind: BackendRemote,
+				Locator:     "tfe://" + hostname + "/" + seed.Organization + "/" + seed.Workspace,
+				VersionID:   seed.VersionID,
+			},
+			TargetScopeID: seed.TargetScopeID,
+			Hostname:      hostname,
+		}, nil
 	case "":
 		return DiscoveryCandidate{}, fmt.Errorf("kind must not be blank")
 	default:
@@ -55,11 +120,31 @@ func candidateFromSeed(seed DiscoverySeed) (DiscoveryCandidate, error) {
 	}
 }
 
+func joinSeedObject(prefix, key string) string {
+	p := strings.Trim(strings.TrimSpace(prefix), "/")
+	k := strings.TrimLeft(strings.TrimSpace(key), "/")
+	switch {
+	case p == "":
+		return k
+	case k == "":
+		return p
+	default:
+		return p + "/" + k
+	}
+}
+
+func candidateHostname(candidate DiscoveryCandidate) string {
+	if host := strings.ToLower(strings.TrimSpace(candidate.Hostname)); host != "" {
+		return host
+	}
+	if rest, ok := strings.CutPrefix(candidate.State.Locator, "tfe://"); ok {
+		host, _, _ := strings.Cut(rest, "/")
+		return strings.ToLower(strings.TrimSpace(host))
+	}
+	return ""
+}
+
 // resolveTargetScopeID binds one candidate to one configured target scope.
-// It ports the matching semantics of the in-tree credentialsForCandidate
-// minus credentials: an explicit target_scope_id must be known and its
-// allowlists must admit the candidate; a blank one is inferred across
-// scopes, failing closed on ambiguity or no match.
 func resolveTargetScopeID(scopes []TargetScope, candidate DiscoveryCandidate) (string, error) {
 	if err := candidate.Validate(); err != nil {
 		return "", err
@@ -107,18 +192,32 @@ func resolveTargetScopeID(scopes []TargetScope, candidate DiscoveryCandidate) (s
 	return matched.TargetScopeID, nil
 }
 
-// targetScopeAllowsCandidate ports the in-tree allowlist check: empty
-// allowlists admit everything, otherwise backend kind and (for s3) region
-// must be listed.
+// targetScopeAllowsCandidate enforces backend allowlist on all backends,
+// region allowlist on S3 only, and hostname allowlist on remote/cloud only.
 func targetScopeAllowsCandidate(scope TargetScope, candidate DiscoveryCandidate) bool {
-	if !stringListAllows(scope.AllowedBackends, string(candidate.State.BackendKind)) {
+	kind := normalizeBackendKind(string(candidate.State.BackendKind))
+	if !backendListAllows(scope.AllowedBackends, kind) {
 		return false
 	}
-	if candidate.State.BackendKind == BackendS3 &&
-		!stringListAllows(scope.AllowedRegions, candidate.Region) {
+	if kind == BackendS3 && !stringListAllows(scope.AllowedRegions, candidate.Region) {
+		return false
+	}
+	if kind == BackendRemote && !stringListAllows(scope.AllowedHostnames, candidateHostname(candidate)) {
 		return false
 	}
 	return true
+}
+
+func backendListAllows(values []string, want BackendKind) bool {
+	if len(values) == 0 {
+		return true
+	}
+	for _, value := range values {
+		if normalizeBackendKind(value) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func stringListAllows(values []string, want string) bool {
@@ -135,11 +234,7 @@ func stringListAllows(values []string, want string) bool {
 }
 
 // ResolveLiveCandidates turns parsed discovery into exact candidates plus
-// the bucket listing filters that still need a ListKeys round trip. A
-// keyed filter is an exact candidate; a bucket-only filter lists that
-// bucket under its key prefix. A filter with no bucket names nothing this
-// satellite can open, so it fails closed instead of silently matching
-// everything.
+// backend listing filters that still need a remote list round trip.
 func ResolveLiveCandidates(live LiveConfig) ([]DiscoveryCandidate, []DiscoveryBackendFilter, error) {
 	candidates := []DiscoveryCandidate{}
 	listings := []DiscoveryBackendFilter{}
@@ -153,7 +248,7 @@ func ResolveLiveCandidates(live LiveConfig) ([]DiscoveryCandidate, []DiscoveryBa
 			return err
 		}
 		candidate.TargetScopeID = scopeID
-		key := string(candidate.State.BackendKind) + "\x00" + candidate.State.Locator + "\x00" + candidate.State.VersionID
+		key := liveCandidateKey(candidate)
 		if _, ok := seen[key]; ok {
 			return nil
 		}
@@ -170,36 +265,111 @@ func ResolveLiveCandidates(live LiveConfig) ([]DiscoveryCandidate, []DiscoveryBa
 			return nil, nil, fmt.Errorf("terraform state seed %d: %w", index, err)
 		}
 	}
-	for index, filter := range live.BackendFilters {
-		if filter.BackendKind != "" && filter.BackendKind != BackendS3 && filter.BackendKind != BackendLocal {
-			return nil, nil, fmt.Errorf("terraform state backend filter %d: kind %q is unsupported", index, filter.BackendKind)
+	for index, rawFilter := range live.BackendFilters {
+		filter := normalizeOneBackendFilter(rawFilter)
+		if filter.BackendKind == "" {
+			filter.BackendKind = BackendS3
 		}
-		if filter.Bucket == "" {
-			return nil, nil, fmt.Errorf("terraform state backend filter %d: bucket must not be blank", index)
+		exactCand, isListing, err := resolveBackendFilter(filter)
+		if err != nil {
+			return nil, nil, fmt.Errorf("terraform state backend filter %d: %w", index, err)
 		}
-		if filter.BackendKind == BackendLocal {
-			return nil, nil, fmt.Errorf("terraform state backend filter %d: local discovery needs an explicit operator seed", index)
-		}
-		if filter.Region == "" {
-			return nil, nil, fmt.Errorf("terraform state backend filter %d: region must not be blank", index)
-		}
-		if filter.Key == "" {
+		if isListing {
 			listings = append(listings, filter)
 			continue
 		}
-		if err := add(DiscoveryCandidate{
-			State: StateKey{
-				BackendKind: BackendS3,
-				Locator:     "s3://" + filter.Bucket + "/" + filter.Key,
-			},
-			TargetScopeID: filter.TargetScopeID,
-			Region:        filter.Region,
-		}); err != nil {
+		if err := add(exactCand); err != nil {
 			return nil, nil, fmt.Errorf("terraform state backend filter %d: %w", index, err)
 		}
 	}
 	if len(candidates) == 0 && len(listings) == 0 {
-		return nil, nil, fmt.Errorf("terraform state discovery names no state source: configure seeds or bucket backend filters")
+		return nil, nil, fmt.Errorf("terraform state discovery names no state source: configure seeds or backend filters")
 	}
 	return candidates, listings, nil
+}
+
+func resolveBackendFilter(filter DiscoveryBackendFilter) (DiscoveryCandidate, bool, error) {
+	switch filter.BackendKind {
+	case BackendLocal:
+		return DiscoveryCandidate{}, false, fmt.Errorf("local discovery needs an explicit operator seed")
+	case BackendS3:
+		if filter.Bucket == "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("bucket must not be blank")
+		}
+		if filter.Region == "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("region must not be blank")
+		}
+		if filter.Key != "" && filter.Prefix != "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("filter must not set both key and prefix")
+		}
+		if filter.Key == "" {
+			return DiscoveryCandidate{}, true, nil
+		}
+		return DiscoveryCandidate{
+			State:         StateKey{BackendKind: BackendS3, Locator: "s3://" + filter.Bucket + "/" + filter.Key},
+			TargetScopeID: filter.TargetScopeID,
+			Region:        filter.Region,
+		}, false, nil
+	case BackendGCS:
+		if filter.Bucket == "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("gcs bucket must not be blank")
+		}
+		if filter.Key != "" && filter.Prefix != "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("filter must not set both key and prefix")
+		}
+		if filter.Key == "" {
+			return DiscoveryCandidate{}, true, nil
+		}
+		return DiscoveryCandidate{
+			State:         StateKey{BackendKind: BackendGCS, Locator: "gs://" + filter.Bucket + "/" + filter.Key},
+			TargetScopeID: filter.TargetScopeID,
+		}, false, nil
+	case BackendAzureRM:
+		if !isValidAzureStorageAccount(filter.StorageAccountName) {
+			return DiscoveryCandidate{}, false, fmt.Errorf("azurerm storage_account_name must be 3-24 lowercase alphanumeric characters")
+		}
+		if filter.ContainerName == "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("azurerm container_name must not be blank")
+		}
+		if filter.Key != "" && filter.Prefix != "" {
+			return DiscoveryCandidate{}, false, fmt.Errorf("filter must not set both key and prefix")
+		}
+		if filter.Key == "" {
+			return DiscoveryCandidate{}, true, nil
+		}
+		return DiscoveryCandidate{
+			State: StateKey{
+				BackendKind: BackendAzureRM,
+				Locator:     "azurerm://" + filter.StorageAccountName + "/" + filter.ContainerName + "/" + filter.Key,
+			},
+			TargetScopeID: filter.TargetScopeID,
+		}, false, nil
+	case BackendRemote:
+		hostname := filter.Hostname
+		if hostname == "" {
+			hostname = DefaultTFEHostname
+		}
+		if err := validateTFEHostname(hostname); err != nil {
+			return DiscoveryCandidate{}, false, err
+		}
+		if filter.Organization == "" || strings.Contains(filter.Organization, "/") {
+			return DiscoveryCandidate{}, false, fmt.Errorf("remote organization must not be blank")
+		}
+		if filter.Workspace == "" {
+			return DiscoveryCandidate{}, true, nil
+		}
+		if strings.Contains(filter.Workspace, "/") {
+			return DiscoveryCandidate{}, false, fmt.Errorf("remote workspace must not contain '/'")
+		}
+		return DiscoveryCandidate{
+			State: StateKey{
+				BackendKind: BackendRemote,
+				Locator:     "tfe://" + hostname + "/" + filter.Organization + "/" + filter.Workspace,
+			},
+			TargetScopeID: filter.TargetScopeID,
+			Hostname:      hostname,
+		}, false, nil
+	default:
+		return DiscoveryCandidate{}, false, fmt.Errorf("kind %q is unsupported", filter.BackendKind)
+	}
 }

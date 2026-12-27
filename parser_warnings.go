@@ -182,13 +182,16 @@ func compositeAttributeWarningSource(resourceType string, attributeKey string) s
 	return "resources." + strings.TrimSpace(resourceType) + ".attributes." + strings.TrimSpace(attributeKey)
 }
 
-func (p *stateParser) recordUncoveredResourceType(resourceType string) {
+func (p *stateParser) recordUncoveredResourceTypeForProvider(providerSource string, resourceType string) {
 	resourceType = strings.TrimSpace(resourceType)
 	if resourceType == "" {
 		return
 	}
-	reporter, ok := p.options.SchemaResolver.(SchemaResourceTypeReporter)
-	if !ok || reporter.HasResourceType(resourceType) {
+	if pa, ok := p.options.SchemaResolver.(ProviderAwareSchemaResolver); ok {
+		if pa.HasResourceTypeForProvider(providerSource, 0, resourceType) {
+			return
+		}
+	} else if reporter, ok := p.options.SchemaResolver.(SchemaResourceTypeReporter); !ok || reporter.HasResourceType(resourceType) {
 		return
 	}
 	if providerFromResourceType(resourceType) == "" {

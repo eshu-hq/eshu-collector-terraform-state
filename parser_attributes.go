@@ -27,7 +27,7 @@ type attributeValue struct {
 
 var errCompositeShapeMismatch = errors.New("terraform state composite shape mismatch")
 
-func (p *stateParser) readAttributeValues(resourceType string) ([]attributeValue, error) {
+func (p *stateParser) readAttributeValues(providerSource string, resourceType string) ([]attributeValue, error) {
 	if err := readOpeningDelim(p.decoder, '{', "terraform state resource attributes"); err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func (p *stateParser) readAttributeValues(resourceType string) ([]attributeValue
 				TagMapSourceShape: sourceShape,
 			})
 		default:
-			value, scalar, decision, preclassified, err := p.readAttributeBody(resourceType, key)
+			value, scalar, decision, preclassified, err := p.readAttributeBody(providerSource, resourceType, key)
 			if err != nil {
 				return nil, fmt.Errorf("decode terraform state resource attribute %q: %w", key, err)
 			}
@@ -75,7 +75,7 @@ func (p *stateParser) readAttributeValues(resourceType string) ([]attributeValue
 	return attributes, nil
 }
 
-func (p *stateParser) readAttributeBody(resourceType string, key string) (any, bool, RedactionDecision, bool, error) {
+func (p *stateParser) readAttributeBody(providerSource string, resourceType string, key string) (any, bool, RedactionDecision, bool, error) {
 	token, err := p.decoder.Token()
 	if err != nil {
 		return nil, false, RedactionDecision{}, false, err
@@ -87,7 +87,7 @@ func (p *stateParser) readAttributeBody(resourceType string, key string) (any, b
 	if delim != '{' && delim != '[' {
 		return nil, false, RedactionDecision{}, false, fmt.Errorf("unsupported json delimiter %q at terraform state attribute %q", delim, key)
 	}
-	decision := p.compositeCaptureDecision(resourceType, key)
+	decision := p.compositeCaptureDecision(providerSource, resourceType, key)
 	if decision.Action != ActionPreserve {
 		return nil, false, decision, true, skipNested(p.decoder, delim)
 	}
@@ -106,8 +106,9 @@ func (p *stateParser) readAttributeBody(resourceType string, key string) (any, b
 	return value, false, RedactionDecision{}, false, nil
 }
 
-func (p *stateParser) compositeCaptureDecision(resourceType string, key string) RedactionDecision {
-	if p.isAlwaysSensitiveStateAttribute(resourceType, key) || sdk.IsSensitiveKeyName(key) {
+func (p *stateParser) compositeCaptureDecision(providerSource string, resourceType string, key string) RedactionDecision {
+	if !p.isAllowlistedCompositePrefix(resourceType, key) &&
+		(p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, key) || sdk.IsSensitiveKeyName(key)) {
 		return RedactionDecision{
 			Action:         ActionDrop,
 			Reason:         ReasonKnownSensitiveKey,
@@ -115,9 +116,17 @@ func (p *stateParser) compositeCaptureDecision(resourceType string, key string) 
 			RuleSetVersion: p.options.RedactionRules.Version(),
 		}
 	}
+	trust := p.schemaTrustForProvider(providerSource, resourceType, key)
+	if trust == SchemaKnown {
+		if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
+			if !filter.IsAllowedLeafPath(resourceType, key) && !filter.IsAllowedPathPrefix(resourceType, key) {
+				trust = SchemaUnknown
+			}
+		}
+	}
 	return p.options.RedactionRules.Classify(
 		compositeAttributeSource(key),
-		p.schemaTrust(resourceType, key),
+		trust,
 		FieldComposite,
 	)
 }
@@ -142,6 +151,7 @@ func compositeSkipCause(decision RedactionDecision) string {
 }
 
 func (p *stateParser) classifyAttributes(
+	providerSource string,
 	resourceType string,
 	address string,
 	input []attributeValue,
@@ -153,7 +163,7 @@ func (p *stateParser) classifyAttributes(
 		if attribute.TagMap {
 			continue
 		}
-		if err := p.classifyAttribute(attributes, &factRedactions, resourceType, address, attribute, sensitiveAttrs); err != nil {
+		if err := p.classifyAttribute(attributes, &factRedactions, providerSource, resourceType, address, attribute, sensitiveAttrs); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -166,6 +176,7 @@ func (p *stateParser) classifyAttributes(
 func (p *stateParser) classifyAttribute(
 	attributes map[string]any,
 	factRedactions *[]sdk.Redaction,
+	providerSource string,
 	resourceType string,
 	address string,
 	attribute attributeValue,
@@ -188,7 +199,7 @@ func (p *stateParser) classifyAttribute(
 		}
 	case attribute.Preclassified:
 		decision = attribute.PreclassifiedDecision
-	case p.isAlwaysSensitiveStateAttribute(resourceType, attribute.Key):
+	case !p.isAllowlistedCompositePrefix(resourceType, attribute.Key) && p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, attribute.Key):
 		decision = RedactionDecision{
 			Action:         ActionDrop,
 			Reason:         ReasonKnownSensitiveKey,
@@ -209,7 +220,7 @@ func (p *stateParser) classifyAttribute(
 	default:
 		decision = p.options.RedactionRules.Classify(
 			source,
-			p.classificationSchemaTrust(resourceType, attribute.Key, attribute.Scalar, attribute.Value != nil),
+			p.classificationSchemaTrustForProvider(providerSource, resourceType, attribute.Key, attribute.Scalar, attribute.Value != nil),
 			kind,
 		)
 	}
@@ -221,6 +232,7 @@ func (p *stateParser) classifyAttribute(
 		} else if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
 			if pruned, keep := p.pruneAllowlistedComposite(
 				filter,
+				providerSource,
 				resourceType,
 				attribute.Value,
 				attribute.Key,
@@ -233,6 +245,8 @@ func (p *stateParser) classifyAttribute(
 			}
 		} else {
 			attributes[attribute.Key] = p.applyLeafClassification(
+				providerSource,
+				resourceType,
 				attribute.Value,
 				attribute.Key,
 				source,
@@ -273,6 +287,8 @@ func (p *stateParser) classifyAttribute(
 }
 
 func (p *stateParser) applyLeafClassification(
+	providerSource string,
+	resourceType string,
 	value any,
 	dotPath string,
 	sourcePath string,
@@ -291,7 +307,7 @@ func (p *stateParser) applyLeafClassification(
 			child := typed[key]
 			childDotPath := dotPath + "." + key
 			childAttrPath := attrPath + "." + key
-			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) {
+			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) || p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, childDotPath) {
 				p.recordRedaction(ReasonKnownSensitiveKey)
 				*factRedactions = append(*factRedactions, sdk.Redaction{
 					Field:  childAttrPath,
@@ -300,12 +316,12 @@ func (p *stateParser) applyLeafClassification(
 				delete(typed, key)
 				continue
 			}
-			typed[key] = p.applyLeafClassification(child, childDotPath, sourcePath+"."+key, childAttrPath, sensitiveAttrs, factRedactions)
+			typed[key] = p.applyLeafClassification(providerSource, resourceType, child, childDotPath, sourcePath+"."+key, childAttrPath, sensitiveAttrs, factRedactions)
 		}
 		return typed
 	case []any:
 		for index, child := range typed {
-			typed[index] = p.applyLeafClassification(child, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
+			typed[index] = p.applyLeafClassification(providerSource, resourceType, child, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions)
 		}
 		return typed
 	case nil:
@@ -316,9 +332,20 @@ func (p *stateParser) applyLeafClassification(
 	}
 }
 
-func (p *stateParser) isAlwaysSensitiveStateAttribute(resourceType string, attributeKey string) bool {
-	if isHardSensitiveStateAttribute(resourceType, attributeKey) {
+func (p *stateParser) isAllowlistedCompositePrefix(resourceType string, key string) bool {
+	if isHardSensitiveStateAttribute(resourceType, key) || sdk.IsSensitiveKeyName(key) || isWriteOnlyPath(key) {
+		return false
+	}
+	filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter)
+	return ok && filter.HasAllowedPaths(resourceType) && filter.IsAllowedPathPrefix(resourceType, key)
+}
+
+func (p *stateParser) isAlwaysSensitiveStateAttributeForProvider(providerSource string, resourceType string, attributeKey string) bool {
+	if isHardSensitiveStateAttribute(resourceType, attributeKey) || isWriteOnlyPath(attributeKey) {
 		return true
+	}
+	if pa, ok := p.options.SchemaResolver.(ProviderAwareSchemaResolver); ok {
+		return pa.IsSensitiveAttributeForProvider(providerSource, 0, resourceType, attributeKey)
 	}
 	if reporter, ok := p.options.SchemaResolver.(SchemaSensitiveAttributeReporter); ok {
 		return reporter.IsSensitiveAttribute(resourceType, attributeKey)
@@ -326,11 +353,20 @@ func (p *stateParser) isAlwaysSensitiveStateAttribute(resourceType string, attri
 	return false
 }
 
-func (p *stateParser) schemaTrust(resourceType string, attributeKey string) SchemaTrust {
+func (p *stateParser) schemaTrustForProvider(providerSource string, resourceType string, attributeKey string) SchemaTrust {
 	if p.options.SchemaResolver == nil || resourceType == "" || attributeKey == "" {
 		return SchemaUnknown
 	}
-	if p.isAlwaysSensitiveStateAttribute(resourceType, attributeKey) {
+	if p.isAllowlistedCompositePrefix(resourceType, attributeKey) {
+		return SchemaKnown
+	}
+	if p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, attributeKey) {
+		return SchemaUnknown
+	}
+	if pa, ok := p.options.SchemaResolver.(ProviderAwareSchemaResolver); ok {
+		if pa.HasAttributeForProvider(providerSource, 0, resourceType, attributeKey) {
+			return SchemaKnown
+		}
 		return SchemaUnknown
 	}
 	if p.options.SchemaResolver.HasAttribute(resourceType, attributeKey) {

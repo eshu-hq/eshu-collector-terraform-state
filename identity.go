@@ -52,7 +52,7 @@ func sourceURI(source StateKey) string {
 }
 
 func normalizedBackendKind(kind BackendKind) string {
-	normalized := strings.ToLower(strings.TrimSpace(string(kind)))
+	normalized := string(normalizeBackendKind(string(kind)))
 	if normalized == "" {
 		return string(BackendLocal)
 	}
@@ -257,11 +257,15 @@ func providerFromResourceType(resourceType string) string {
 	return provider
 }
 
-func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKey string, scalar bool, nonNil bool) SchemaTrust {
-	trust := p.schemaTrust(resourceType, attributeKey)
-	if trust == SchemaKnown && scalar && nonNil {
+func (p *stateParser) classificationSchemaTrustForProvider(providerSource string, resourceType string, attributeKey string, scalar bool, nonNil bool) SchemaTrust {
+	trust := p.schemaTrustForProvider(providerSource, resourceType, attributeKey)
+	if trust == SchemaKnown {
 		if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
-			if !filter.IsAllowedLeafPath(resourceType, attributeKey) {
+			if scalar && nonNil {
+				if !filter.IsAllowedLeafPath(resourceType, attributeKey) {
+					trust = SchemaUnknown
+				}
+			} else if !filter.IsAllowedLeafPath(resourceType, attributeKey) && !filter.IsAllowedPathPrefix(resourceType, attributeKey) {
 				trust = SchemaUnknown
 			}
 		}
@@ -272,7 +276,7 @@ func (p *stateParser) classificationSchemaTrust(resourceType string, attributeKe
 	if !scalar {
 		return trust
 	}
-	if p.isAlwaysSensitiveStateAttribute(resourceType, attributeKey) {
+	if p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, attributeKey) {
 		return trust
 	}
 	if !isIdentityJoinKey(resourceType, attributeKey) {

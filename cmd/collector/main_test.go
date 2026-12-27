@@ -364,3 +364,75 @@ func TestParseSDKStdioUsesSharedDecodeContract(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveReaderFactoryWiresMultiBackendReaderAndBlockingWarnings proves the
+// production liveReaderFactory constructs a MultiBackendReader across all
+// supported backends (failing closed on untrusted enterprise backend endpoints)
+// and that logBlockingWarnings logs encrypted and unsupported-version warnings.
+func TestLiveReaderFactoryWiresMultiBackendReaderAndBlockingWarnings(t *testing.T) {
+	t.Setenv("AWS_S3_ENDPOINT", "")
+	t.Setenv("AWS_STS_ENDPOINT", "")
+	t.Setenv(collector.GCSEndpointEnv, "")
+	t.Setenv(collector.AzureBlobEndpointEnv, "")
+	t.Setenv(collector.TFEEndpointEnv, "")
+
+	reader, err := liveReaderFactory()
+	if err != nil {
+		t.Fatalf("liveReaderFactory() error = %v", err)
+	}
+	multi, ok := reader.(*collector.MultiBackendReader)
+	if !ok {
+		t.Fatalf("liveReaderFactory() returned %T, want *collector.MultiBackendReader", reader)
+	}
+	if multi.S3 == nil || multi.GCS == nil || multi.AzureRM == nil || multi.Remote == nil {
+		t.Fatalf("MultiBackendReader missing backend reader: %+v", multi)
+	}
+
+	for _, envName := range []string{
+		collector.GCSEndpointEnv,
+		collector.AzureBlobEndpointEnv,
+		collector.TFEEndpointEnv,
+	} {
+		t.Run("fail_closed_"+envName, func(t *testing.T) {
+			t.Setenv(envName, "http://169.254.169.254")
+			if _, err := liveReaderFactory(); err == nil {
+				t.Fatalf("liveReaderFactory() with untrusted %s = nil, want error", envName)
+			}
+		})
+	}
+
+	var stderr bytes.Buffer
+	logBlockingWarnings(&stderr, sdk.Result{
+		Facts: []sdk.Fact{
+			{
+				Kind: collector.FactKindStateWarning,
+				Payload: map[string]any{
+					"warning_kind":  collector.WarningKindUnsupportedEncryptedState,
+					"reason":        collector.ReasonEncryptedState,
+					"severity":      collector.SeverityWarning,
+					"actionability": collector.ActionabilityOperatorActionRequired,
+					"source":        "state_snapshot",
+				},
+			},
+			{
+				Kind: collector.FactKindStateWarning,
+				Payload: map[string]any{
+					"warning_kind":  collector.WarningKindUnsupportedStateVersion,
+					"reason":        collector.ReasonUnsupportedStateVersion,
+					"severity":      collector.SeverityWarning,
+					"actionability": collector.ActionabilityUpgradeStateFormat,
+					"source":        "state_snapshot",
+				},
+			},
+		},
+	})
+	out := stderr.String()
+	for _, want := range []string{
+		`"warning_kind":"unsupported_encrypted_state"`,
+		`"warning_kind":"unsupported_state_version"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("logBlockingWarnings stderr missing %s: %q", want, out)
+		}
+	}
+}

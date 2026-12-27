@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/eshu-hq/eshu-sdk/collector/transport"
 )
 
 // Sentinel errors classifying one S3 state read. They mirror the in-tree
@@ -95,7 +97,7 @@ func (reader *HTTPS3Reader) client() *http.Client {
 }
 
 func defaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second}
+	return transport.NoRedirectHTTPClient(defaultBackendHTTPTimeout)
 }
 
 // s3RequestURL builds the object URL under the reader's endpoint.
@@ -212,6 +214,10 @@ func (reader *HTTPS3Reader) listKeysWithScope(ctx context.Context, bucket, regio
 		return nil, err
 	}
 	keys := []string{}
+	skippedLockOrBackup := 0
+	defer func() {
+		logSkippedStateObjects(BackendS3, skippedLockOrBackup)
+	}()
 	continuation := ""
 	for pages := 0; ; pages++ {
 		if pages >= 10 {
@@ -263,7 +269,10 @@ func (reader *HTTPS3Reader) listKeysWithScope(ctx context.Context, bucket, regio
 		}
 		for _, content := range listing.Contents {
 			key := strings.TrimSpace(content.Key)
-			if key == "" || strings.HasSuffix(key, "/") {
+			if skip, lockOrBackup := classifySkippedStateObjectKey(key); skip {
+				if lockOrBackup {
+					skippedLockOrBackup++
+				}
 				continue
 			}
 			keys = append(keys, key)

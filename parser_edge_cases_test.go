@@ -275,12 +275,12 @@ func TestSchemaDirBundleAndEnvDefaults(t *testing.T) {
 		},
 	}
 	raw, _ := json.Marshal(bundle)
-	if err := os.WriteFile(filepath.Join(dir, "plain.json"), raw, 0o600); err != nil {
-		t.Fatalf("WriteFile(plain.json) error = %v", err)
+	if err := os.WriteFile(filepath.Join(dir, "aws-5.0.0.json"), raw, 0o600); err != nil {
+		t.Fatalf("WriteFile(aws-5.0.0.json) error = %v", err)
 	}
-	gzFile, err := os.Create(filepath.Join(dir, "bundle.json.gz"))
+	gzFile, err := os.Create(filepath.Join(dir, "aws-6.0.0.json.gz"))
 	if err != nil {
-		t.Fatalf("Create(bundle.json.gz) error = %v", err)
+		t.Fatalf("Create(aws-6.0.0.json.gz) error = %v", err)
 	}
 	gz := gzip.NewWriter(gzFile)
 	if _, err := gz.Write(raw); err != nil {

@@ -9,13 +9,13 @@ them, supporting end-to-end supply-chain and ownership tracing.
 
 ```mermaid
 flowchart LR
-    S[Terraform state: local file or S3 object] --> C[This collector]
+    S[Terraform state: local, S3, GCS, AzureRM, or HCP Terraform/TFE] --> C[This collector]
     C --> H[Eshu host process]
     H --> E[Eshu core]
 ```
 
-In text: Terraform state (local file or S3 object) -> this
-collector -> Eshu host process -> Eshu core.
+In text: Terraform state (local file, S3, GCS, AzureRM, or HCP
+Terraform / TFE) -> this collector -> Eshu host process -> Eshu core.
 
 ## When to use it
 
@@ -57,17 +57,28 @@ Shortcuts people use most:
 | [Facts](docs/reference/facts.md) | The fact kinds it emits, mirroring the manifest |
 | [Diagrams](docs/diagrams/README.md) | Every diagram, with captions and text versions |
 | [S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md) | The least-privilege policy for live S3 reads |
+| [GCS read-only IAM policy](docs/reference/gcs-readonly-iam-policy.md) | `roles/storage.objectViewer` for live GCS reads |
+| [AzureRM read-only RBAC policy](docs/reference/azurerm-readonly-rbac-policy.md) | `Storage Blob Data Reader` for live AzureRM reads |
+| [HCP Terraform / TFE read-only token policy](docs/reference/tfe-readonly-token-policy.md) | Read-only state token setup for `remote`/`cloud` |
 
-## Required permissions and least-privilege IAM policy
+## Required permissions and least-privilege IAM/RBAC policies
 
-Live S3 reads need two read permissions: `s3:ListBucket` on the
-state bucket (omittable when configuring exact object keys only)
-and `s3:GetObject` on the state prefix. The collector never
-writes, deletes, or locks state. Cross-account scopes add
-`sts:AssumeRole` on the central role; SSE-KMS buckets add
-`kms:Decrypt` on the bucket key. See the
-[S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md)
-for copy-paste JSON statements and trust policy examples.
+The collector never writes, deletes, or locks Terraform state. Grant
+strictly read-only access for each backend you enable:
+
+- **AWS S3**: `s3:ListBucket` + `s3:GetObject` (optional `sts:AssumeRole`
+  for cross-account scopes, `kms:Decrypt` for SSE-KMS). See
+  [S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md).
+- **Google Cloud Storage (`gcs`)**: `roles/storage.objectViewer` via
+  ADC / Workload Identity (`devstorage.read_only` scope). See
+  [GCS read-only IAM policy](docs/reference/gcs-readonly-iam-policy.md).
+- **Azure Blob Storage (`azurerm`)**: `Storage Blob Data Reader` via
+  Entra ID Workload Identity / Managed Identity. See
+  [AzureRM read-only RBAC policy](docs/reference/azurerm-readonly-rbac-policy.md).
+- **HCP Terraform / TFE (`remote`/`cloud`)**: Read-only state Team API
+  Token via environment variables (`TF_TOKEN_<HOST>`,
+  `ESHU_TFSTATE_TFE_TOKEN`, or `TFE_TOKEN`). See
+  [HCP Terraform / TFE read-only token policy](docs/reference/tfe-readonly-token-policy.md).
 
 ## Environment variables
 
@@ -79,16 +90,23 @@ if blank), not the environment.
 
 | Variable | Required | Default | What it does |
 |---|---|---|---|
-| `AWS_ROLE_ARN` | For IRSA | Unset | Workload role ARN exchanged via STS `AssumeRoleWithWebIdentity` |
-| `AWS_WEB_IDENTITY_TOKEN_FILE` | For IRSA | Unset | Projected service-account token path for the IRSA exchange |
+| `AWS_ROLE_ARN` | For AWS IRSA | Unset | Workload role ARN exchanged via STS `AssumeRoleWithWebIdentity` |
+| `AWS_WEB_IDENTITY_TOKEN_FILE` | For AWS IRSA | Unset | Projected service-account token path for the IRSA exchange |
 | `AWS_ACCESS_KEY_ID` | Without IRSA | Unset | Process-environment access key, with the secret below |
 | `AWS_SECRET_ACCESS_KEY` | Without IRSA | Unset | Process-environment secret key |
 | `AWS_SESSION_TOKEN` | No | Unset | Session token when the environment triple is temporary |
 | `AWS_S3_ENDPOINT` | No | AWS regional endpoints | Trusted S3-compatible base URL override (MinIO or offline mirror) |
 | `AWS_STS_ENDPOINT` | No | Regional STS endpoint | Trusted STS endpoint override for both STS exchanges |
-| `ESHU_TERRAFORM_SCHEMA_DIR` | No | Built-in drift allowlist | Directory of `terraform providers schema -json` bundles; a set-but-bad directory fails closed |
+| `ESHU_TFSTATE_GCS_ENDPOINT` | No | `https://storage.googleapis.com` | Trusted GCS JSON API v1 base URL override |
+| `AZURE_ENVIRONMENT` | No | `public` (`core.windows.net`) | Azure cloud selector (`public`, `usgovernment`, `china`) |
+| `ESHU_TFSTATE_AZURE_BLOB_ENDPOINT` | No | `https://{account}.blob.{suffix}` | Trusted Azure Blob REST base URL override |
+| `TF_TOKEN_<HOST>` | For `remote`/`cloud` | Unset | Per-host TFE API token (highest precedence; dots -> `_`, hyphens -> `__`) |
+| `ESHU_TFSTATE_TFE_TOKEN` | For `remote`/`cloud` | Unset | Global read-only HCP Terraform / TFE API token fallback |
+| `TFE_TOKEN` | For `remote`/`cloud` | Unset | Global read-only HCP Terraform / TFE API token fallback |
+| `ESHU_TFSTATE_TFE_ENDPOINT` | No | `https://<hostname>` | Trusted HCP Terraform / TFE API base URL override |
+| `ESHU_TERRAFORM_SCHEMA_DIR` | No | Embedded multi-major provider schemas | Directory of `terraform providers schema -json` bundles; a set-but-bad directory fails closed |
 | `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list (include any built-in names you still want redacted) |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label on the stderr health line |
 | `COLLECTOR_IMAGE_REF` | For `collector seed` without `--image-ref` | Unset | Digest-pinned image reference stamped into the seeded manifest |
 
