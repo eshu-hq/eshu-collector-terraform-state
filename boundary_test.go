@@ -25,6 +25,10 @@ func TestImportBoundaryRejectsCoreAndCrossCollectorImports(t *testing.T) {
 		modulePath(t),
 		"github.com/eshu-hq/eshu-sdk/collector",
 		"github.com/eshu-hq/eshu-sdk/factschema",
+		"github.com/eshu-hq/eshu-sdk/terraformschema",
+		"golang.org/x/oauth2",
+		"github.com/Azure/azure-sdk-for-go/sdk/azcore",
+		"github.com/Azure/azure-sdk-for-go/sdk/azidentity",
 		"gopkg.in/yaml.v3",
 	}
 	violations := []string{}

@@ -20,6 +20,7 @@ var correlationAnchorFields = map[string]string{
 }
 
 func (p *stateParser) correlationAnchors(
+	providerSource string,
 	resourceType string,
 	resourceAddress string,
 	attributes []attributeValue,
@@ -34,7 +35,7 @@ func (p *stateParser) correlationAnchors(
 			continue
 		}
 		anchorKind, ok := correlationAnchorFields[attribute.Key]
-		if !ok || p.redactsAnchor(resourceType, resourceAddress, attribute.Key, sensitiveAttrs) {
+		if !ok || p.redactsAnchor(providerSource, resourceType, resourceAddress, attribute.Key, sensitiveAttrs) {
 			continue
 		}
 		anchors = append(anchors, map[string]any{
@@ -56,6 +57,7 @@ func (p *stateParser) correlationAnchors(
 // allowlisted and identity-join anchor keys (arn, id, name, plus schema-covered
 // account_id and region) emit anchors consistently with attribute classification.
 func (p *stateParser) redactsAnchor(
+	providerSource string,
 	resourceType string,
 	resourceAddress string,
 	attributeKey string,
@@ -63,12 +65,12 @@ func (p *stateParser) redactsAnchor(
 ) bool {
 	if isSecretBearingResourceType(resourceType) ||
 		sensitiveAttrs.IsSensitive(attributeKey) ||
-		p.isAlwaysSensitiveStateAttribute(resourceType, attributeKey) ||
+		p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, attributeKey) ||
 		sdk.IsSensitiveKeyName(attributeKey) {
 		return true
 	}
 	source := "resources." + resourceAddress + ".attributes." + attributeKey
-	trust := p.classificationSchemaTrust(resourceType, attributeKey, true, true)
+	trust := p.classificationSchemaTrustForProvider(providerSource, resourceType, attributeKey, true, true)
 	decision := p.options.RedactionRules.Classify(source, trust, FieldScalar)
 	return decision.Action != ActionPreserve
 }

@@ -4,6 +4,7 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -140,7 +141,17 @@ func Parse(ctx context.Context, reader io.Reader, options ParseOptions) (ParseRe
 	}
 
 	counter := &limitedByteCounter{r: reader, limit: maxStateBytes + 1}
-	decoder := json.NewDecoder(counter)
+	rawState, err := io.ReadAll(counter)
+	if err != nil {
+		return ParseResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return ParseResult{}, err
+	}
+	if err := prescanStateHeader(rawState); err != nil {
+		return ParseResult{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(rawState))
 	decoder.UseNumber()
 
 	parser := stateParser{

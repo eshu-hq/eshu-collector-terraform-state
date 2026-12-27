@@ -236,8 +236,9 @@ func TestIdentityJoinKeyAndECSClusterExemptions(t *testing.T) {
 	}`
 
 	res, err := Collect(testClaim(), strings.NewReader(state), CollectOptions{
-		ObservedAt: testObservedAt(),
-		SourceURI:  "s3://b/exempt.tfstate",
+		ObservedAt:     testObservedAt(),
+		SourceURI:      "s3://b/exempt.tfstate",
+		SchemaResolver: NewDriftAllowlistSchemaResolver(),
 	})
 	if err != nil {
 		t.Fatalf("Collect() error = %v", err)

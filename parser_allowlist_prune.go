@@ -19,6 +19,7 @@ func (p *stateParser) appendFactRedaction(factRedactions *[]sdk.Redaction, field
 // recording redactions for any sensitive fields inside dropped or kept subtrees.
 func (p *stateParser) pruneAllowlistedComposite(
 	filter SchemaAttributePathFilter,
+	providerSource string,
 	resourceType string,
 	value any,
 	dotPath string,
@@ -59,12 +60,12 @@ func (p *stateParser) pruneAllowlistedComposite(
 				}
 				continue
 			}
-			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) {
+			if sdk.IsSensitiveKeyName(key) || sensitiveAttrs.IsSensitive(childDotPath) || (isLeaf && p.isAlwaysSensitiveStateAttributeForProvider(providerSource, resourceType, childDotPath)) {
 				p.appendFactRedaction(factRedactions, childAttrPath, ReasonKnownSensitiveKey)
 				continue
 			}
 			pruned, keep := p.pruneAllowlistedComposite(
-				filter, resourceType, child, childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions,
+				filter, providerSource, resourceType, child, childDotPath, childSourcePath, childAttrPath, sensitiveAttrs, factRedactions,
 			)
 			if keep {
 				out[key] = pruned
@@ -100,7 +101,7 @@ func (p *stateParser) pruneAllowlistedComposite(
 			out := make([]any, 0, len(typed))
 			for _, elem := range typed {
 				pruned, keep := p.pruneAllowlistedComposite(
-					filter, resourceType, elem, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions,
+					filter, providerSource, resourceType, elem, dotPath, sourcePath, attrPath, sensitiveAttrs, factRedactions,
 				)
 				if keep {
 					out = append(out, pruned)

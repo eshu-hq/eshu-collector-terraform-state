@@ -6,7 +6,6 @@ package collector
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -14,8 +13,6 @@ import (
 	"time"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
-	"github.com/eshu-hq/eshu-sdk/factschema"
-	tfstatev1 "github.com/eshu-hq/eshu-sdk/factschema/terraformstate/v1"
 )
 
 const (
@@ -32,9 +29,22 @@ const (
 var errSnapshotScopeNotDiscovered = errors.New("state snapshot scope matched no discovered candidate")
 
 // CollectLive resolves discovery against target scopes for a single Terraform
-// state snapshot claim, fetches that state object, and streams it through the
-// full redaction-safe tfstatev1 parser.
+// state snapshot claim using a SourceReader (or a multi-backend reader that
+// also implements StateReader).
 func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader SourceReader, opts CollectOptions) (sdk.Result, error) {
+	if reader == nil {
+		return sdk.Result{}, fmt.Errorf("live state reader must not be nil")
+	}
+	if stateReader, ok := reader.(StateReader); ok {
+		return CollectLiveState(ctx, claim, live, stateReader, opts)
+	}
+	return CollectLiveState(ctx, claim, live, sourceReaderAsStateReader{reader: reader}, opts)
+}
+
+// CollectLiveState resolves discovery against target scopes for a single
+// Terraform state snapshot claim across S3, GCS, AzureRM, and HCP Terraform /
+// TFE backends using a backend-neutral StateReader.
+func CollectLiveState(ctx context.Context, claim sdk.Claim, live LiveConfig, reader StateReader, opts CollectOptions) (sdk.Result, error) {
 	observedAt := opts.ObservedAt.UTC()
 	if observedAt.IsZero() {
 		observedAt = time.Now().UTC()
@@ -74,10 +84,12 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 			return liveWarningPartialResultForSource(
 				claim,
 				sourceURIFromSnapshotScopeID(claim.Scope.ID),
+				claim.Scope.ID,
 				observedAt,
 				limits,
 				WarningKindStateMissing,
 				ReasonSourceMissing,
+				nil,
 			)
 		}
 		return emptyDiscoverySnapshotResult(claim, observedAt, limits)
@@ -89,10 +101,12 @@ func CollectLive(ctx context.Context, claim sdk.Claim, live LiveConfig, reader S
 			return liveWarningPartialResultForSource(
 				claim,
 				sourceURIFromSnapshotScopeID(claim.Scope.ID),
+				claim.Scope.ID,
 				observedAt,
 				limits,
 				WarningKindStateMissing,
 				ReasonSourceMissing,
+				nil,
 			)
 		}
 		return sdk.Result{}, err
@@ -129,63 +143,6 @@ func selectSingleLiveCandidate(claim sdk.Claim, candidates []DiscoveryCandidate)
 	return candidates[0], nil
 }
 
-func emptyDiscoverySnapshotResult(claim sdk.Claim, observedAt time.Time, limits ResourceUse) (sdk.Result, error) {
-	source := StateKey{BackendKind: BackendS3, Locator: liveEmptySourceURI}
-	locatorHash := ScopeLocatorHash(source.BackendKind, source.Locator)
-	payload := map[string]any{
-		"lineage":           "",
-		"serial":            int64(0),
-		"backend_kind":      normalizedBackendKind(source.BackendKind),
-		"locator_hash":      locatorHash,
-		"format_version":    "",
-		"terraform_version": "",
-		"source_size_bytes": int64(0),
-	}
-	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
-		return factschema.EncodeTerraformStateSnapshot(tfstatev1.Snapshot{
-			Lineage:          stringPtr(""),
-			Serial:           int64Ptr(0),
-			BackendKind:      stringPtr(normalizedBackendKind(source.BackendKind)),
-			LocatorHash:      stringPtr(locatorHash),
-			FormatVersion:    stringPtr(""),
-			TerraformVersion: stringPtr(""),
-			SourceSizeBytes:  int64Ptr(0),
-		})
-	})
-	if encoded, err := json.Marshal(payload); err != nil || len(encoded) > limits.MaxPayloadBytes {
-		return terminalResult(claim, observedAt, "payload-budget-exceeded"), nil
-	}
-	if 1 > limits.MaxRecordsPerClaim {
-		return terminalResult(claim, observedAt, "record-budget-exceeded"), nil
-	}
-
-	stableKey := FactKindStateSnapshot + ":snapshot"
-	fact := sdk.Fact{
-		Kind:             FactKindStateSnapshot,
-		SchemaVersion:    factSchemaV1,
-		StableKey:        stableKey,
-		SourceConfidence: sdk.SourceConfidenceObserved,
-		ObservedAt:       observedAt,
-		SourceRef: sdk.SourceRef{
-			SourceSystem: SourceSystem,
-			ScopeID:      claim.Scope.ID,
-			GenerationID: claim.GenerationID,
-			FactKey:      stableKey,
-			URI:          sourceURI(source),
-			RecordID:     locatorHash,
-		},
-		Payload: payload,
-	}
-	return sdk.Result{
-		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
-		State:           sdk.ResultComplete,
-		Claim:           claim,
-		Generation:      sdk.Generation{ID: claim.GenerationID, ObservedAt: observedAt, FreshnessHint: "states=0"},
-		Facts:           []sdk.Fact{fact},
-		Statuses:        []sdk.Status{{Class: sdk.StatusComplete, FactCount: 1}},
-	}, nil
-}
-
 func readerForTargetScope(reader SourceReader, scopes []TargetScope, targetScopeID string) (SourceReader, error) {
 	scopeAware, ok := reader.(ScopeAwareSourceReader)
 	if !ok {
@@ -203,11 +160,58 @@ func readerForTargetScope(reader SourceReader, scopes []TargetScope, targetScope
 	return nil, fmt.Errorf("terraform state target_scope_id %q is unknown", targetScopeID)
 }
 
+func stateReaderForTargetScope(reader StateReader, scopes []TargetScope, targetScopeID string) (StateReader, error) {
+	scopeAware, ok := reader.(ScopeAwareStateReader)
+	if !ok {
+		return reader, nil
+	}
+	targetScopeID = strings.TrimSpace(targetScopeID)
+	if targetScopeID == "" {
+		return reader, nil
+	}
+	for _, scope := range scopes {
+		if scope.TargetScopeID == targetScopeID {
+			return scopeAware.ForTargetScope(scope), nil
+		}
+	}
+	return nil, fmt.Errorf("terraform state target_scope_id %q is unknown", targetScopeID)
+}
+
 func resolveListingScopeID(scopes []TargetScope, filter DiscoveryBackendFilter) (string, error) {
-	probe := DiscoveryCandidate{
-		State:         StateKey{BackendKind: BackendS3, Locator: "s3://" + filter.Bucket + "/probe"},
-		TargetScopeID: filter.TargetScopeID,
-		Region:        filter.Region,
+	kind := normalizeBackendKind(string(filter.BackendKind))
+	if kind == "" {
+		kind = BackendS3
+	}
+	var probe DiscoveryCandidate
+	switch kind {
+	case BackendS3:
+		probe = DiscoveryCandidate{
+			State:         StateKey{BackendKind: BackendS3, Locator: "s3://" + filter.Bucket + "/probe"},
+			TargetScopeID: filter.TargetScopeID,
+			Region:        filter.Region,
+		}
+	case BackendGCS:
+		probe = DiscoveryCandidate{
+			State:         StateKey{BackendKind: BackendGCS, Locator: "gs://" + filter.Bucket + "/probe"},
+			TargetScopeID: filter.TargetScopeID,
+		}
+	case BackendAzureRM:
+		probe = DiscoveryCandidate{
+			State:         StateKey{BackendKind: BackendAzureRM, Locator: "azurerm://" + filter.StorageAccountName + "/" + filter.ContainerName + "/probe"},
+			TargetScopeID: filter.TargetScopeID,
+		}
+	case BackendRemote:
+		hostname := filter.Hostname
+		if hostname == "" {
+			hostname = DefaultTFEHostname
+		}
+		probe = DiscoveryCandidate{
+			State:         StateKey{BackendKind: BackendRemote, Locator: "tfe://" + hostname + "/" + filter.Organization + "/probe"},
+			TargetScopeID: filter.TargetScopeID,
+			Hostname:      hostname,
+		}
+	default:
+		return "", fmt.Errorf("unsupported terraform state backend kind %q", filter.BackendKind)
 	}
 	return resolveTargetScopeID(scopes, probe)
 }
@@ -215,7 +219,7 @@ func resolveListingScopeID(scopes []TargetScope, filter DiscoveryBackendFilter) 
 func listLiveCandidates(
 	ctx context.Context,
 	claimScopeID string,
-	reader SourceReader,
+	reader StateReader,
 	live LiveConfig,
 	exact []DiscoveryCandidate,
 	listings []DiscoveryBackendFilter,
@@ -238,26 +242,17 @@ func listLiveCandidates(
 		if err != nil {
 			return nil, err
 		}
-		scopedReader, err := readerForTargetScope(reader, live.TargetScopes, listScopeID)
+		scopedReader, err := stateReaderForTargetScope(reader, live.TargetScopes, listScopeID)
 		if err != nil {
 			return nil, err
 		}
-		// Note: ListKeys paginates up to 10 pages (10,000 keys) per bucket/prefix;
-		// for state_snapshot: claims we post-filter returned keys by scope hash so
-		// buckets between maxLiveCandidates (128) and the 10k-key listing ceiling
-		// resolve cleanly without exceeding maxLiveCandidates.
-		keys, err := scopedReader.ListKeys(ctx, filter.Bucket, filter.Region, filter.Key)
+		listed, err := scopedReader.ListCandidates(ctx, filter)
 		if err != nil {
 			return nil, err
 		}
-		for _, key := range keys {
-			candidate := DiscoveryCandidate{
-				State: StateKey{
-					BackendKind: BackendS3,
-					Locator:     "s3://" + filter.Bucket + "/" + key,
-				},
-				TargetScopeID: listScopeID,
-				Region:        filter.Region,
+		for _, candidate := range listed {
+			if candidate.TargetScopeID == "" {
+				candidate.TargetScopeID = listScopeID
 			}
 			if err := candidate.Validate(); err != nil {
 				continue
@@ -285,7 +280,22 @@ func listLiveCandidates(
 }
 
 func liveCandidateKey(candidate DiscoveryCandidate) string {
-	return string(candidate.State.BackendKind) + "\x00" + candidate.State.Locator + "\x00" + candidate.State.VersionID
+	return string(normalizeBackendKind(string(candidate.State.BackendKind))) + "\x00" + candidate.State.Locator + "\x00" + candidate.State.VersionID
+}
+
+func missingReasonForBackend(kind BackendKind) string {
+	switch normalizeBackendKind(string(kind)) {
+	case BackendS3:
+		return "s3_not_found"
+	case BackendGCS:
+		return "gcs_not_found"
+	case BackendAzureRM:
+		return "azurerm_not_found"
+	case BackendRemote:
+		return "tfe_not_found"
+	default:
+		return ReasonSourceMissing
+	}
 }
 
 func collectLiveCandidate(
@@ -293,26 +303,28 @@ func collectLiveCandidate(
 	claim sdk.Claim,
 	candidate DiscoveryCandidate,
 	scopes []TargetScope,
-	reader SourceReader,
+	reader StateReader,
 	opts CollectOptions,
 	observedAt time.Time,
 	limits ResourceUse,
 ) (sdk.Result, error) {
-	if candidate.State.BackendKind != BackendS3 {
+	kind := normalizeBackendKind(string(candidate.State.BackendKind))
+	switch kind {
+	case BackendS3, BackendGCS, BackendAzureRM, BackendRemote:
+	default:
 		return sdk.Result{}, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
 	}
-	bucket, key := splitS3Locator(candidate.State.Locator)
-	scopedReader, err := readerForTargetScope(reader, scopes, candidate.TargetScopeID)
+	scopedReader, err := stateReaderForTargetScope(reader, scopes, candidate.TargetScopeID)
 	if err != nil {
 		return sdk.Result{}, err
 	}
-	object, err := scopedReader.GetObject(ctx, bucket, key, candidate.Region)
+	object, err := scopedReader.ReadState(ctx, candidate)
 	if err != nil {
 		switch {
 		case isStateMissing(err):
-			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindStateMissing, "s3_not_found")
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindStateMissing, missingReasonForBackend(kind), nil)
 		case isStateTooLarge(err):
-			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit")
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit", nil)
 		case isStateTransient(err):
 			return CollectRetryable(claim, observedAt, liveRetryAfterSeconds), nil
 		default:
@@ -320,14 +332,14 @@ func collectLiveCandidate(
 		}
 	}
 	if int64(len(object.Body)) > maxLiveStateBytes {
-		return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit")
+		return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit", nil)
 	}
 
 	candidateOpts := CollectOptions{
 		ObservedAt:     observedAt,
 		SourceURI:      candidate.State.Locator,
 		PreviousDigest: opts.PreviousDigest,
-		BackendKind:    candidate.State.BackendKind,
+		BackendKind:    kind,
 		Locator:        candidate.State.Locator,
 		ETag:           object.ETag,
 		SizeBytes:      int64(len(object.Body)),
@@ -340,125 +352,11 @@ func collectLiveCandidate(
 	result, err := Collect(claim, bytes.NewReader(object.Body), candidateOpts)
 	if err != nil {
 		if errors.Is(err, ErrStateMissingIdentity) {
-			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindMissingIdentity, ReasonMissingLineage)
+			return liveWarningPartialResult(claim, candidate.State, observedAt, limits, WarningKindMissingIdentity, ReasonMissingLineage, nil)
 		}
 		return sdk.Result{}, err
 	}
 	return result, nil
-}
-
-// MissingIdentityPartialResult builds a ResultPartial carrying a classified
-// blocking terraform_state_warning for a state document that lacks a non-blank
-// lineage, without emitting an empty-identity snapshot fact.
-func MissingIdentityPartialResult(claim sdk.Claim, opts CollectOptions) (sdk.Result, error) {
-	observedAt := opts.ObservedAt.UTC()
-	if observedAt.IsZero() {
-		observedAt = time.Now().UTC()
-	}
-	limits := resolveLimits(opts.Limits)
-	if !claim.Deadline.IsZero() && observedAt.After(claim.Deadline) {
-		return terminalResult(claim, observedAt, "claim-deadline-exceeded"), nil
-	}
-	return liveWarningPartialResult(
-		claim,
-		resolveCollectStateKey(opts),
-		observedAt,
-		limits,
-		WarningKindMissingIdentity,
-		ReasonMissingLineage,
-	)
-}
-
-func sourceURIFromSnapshotScopeID(scopeID string) string {
-	trimmed := strings.TrimSpace(scopeID)
-	if rest, ok := strings.CutPrefix(trimmed, "state_snapshot:"); ok {
-		if backend, hash, ok := strings.Cut(rest, ":"); ok {
-			backend = strings.ToLower(strings.TrimSpace(backend))
-			hash = strings.ToLower(strings.TrimSpace(hash))
-			if (backend == string(BackendS3) || backend == string(BackendLocal)) && isLowerHexToken(hash) {
-				return fmt.Sprintf("terraform-state:%s:%s", backend, hash)
-			}
-		}
-	}
-	return sourceURI(StateKey{BackendKind: BackendS3, Locator: trimmed})
-}
-
-func isLowerHexToken(value string) bool {
-	if len(value) == 0 || len(value) > 64 {
-		return false
-	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func liveWarningPartialResult(
-	claim sdk.Claim,
-	source StateKey,
-	observedAt time.Time,
-	limits ResourceUse,
-	warningKind string,
-	reason string,
-) (sdk.Result, error) {
-	return liveWarningPartialResultForSource(claim, sourceURI(source), observedAt, limits, warningKind, reason)
-}
-
-func liveWarningPartialResultForSource(
-	claim sdk.Claim,
-	safeSource string,
-	observedAt time.Time,
-	limits ResourceUse,
-	warningKind string,
-	reason string,
-) (sdk.Result, error) {
-	payload := buildWarningPayloadMap(warningPayload{
-		WarningKind: warningKind,
-		Reason:      reason,
-		Source:      safeSource,
-	})
-	mergeContractPayloadNoError(payload, func() (map[string]any, error) {
-		return factschema.EncodeTerraformStateWarning(tfstatev1.Warning{
-			WarningKind:   warningKind,
-			Reason:        reason,
-			Source:        safeSource,
-			Severity:      optionalStringPtr(payloadString(payload, "severity")),
-			Actionability: optionalStringPtr(payloadString(payload, "actionability")),
-		})
-	})
-	if encoded, err := json.Marshal(payload); err != nil || len(encoded) > limits.MaxPayloadBytes {
-		return terminalResult(claim, observedAt, "payload-budget-exceeded"), nil
-	}
-	if 1 > limits.MaxRecordsPerClaim {
-		return terminalResult(claim, observedAt, "record-budget-exceeded"), nil
-	}
-	warningKey := FactKindStateWarning + ":warning:" + warningKind + ":" + safeSource + ":" + reason
-	return sdk.Result{
-		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
-		State:           sdk.ResultPartial,
-		Claim:           claim,
-		Generation:      sdk.Generation{ID: claim.GenerationID, ObservedAt: observedAt, FreshnessHint: "states=0"},
-		Facts: []sdk.Fact{{
-			Kind:             FactKindStateWarning,
-			SchemaVersion:    factSchemaV1,
-			StableKey:        warningKey,
-			SourceConfidence: sdk.SourceConfidenceObserved,
-			ObservedAt:       observedAt,
-			SourceRef: sdk.SourceRef{
-				SourceSystem: SourceSystem,
-				ScopeID:      claim.Scope.ID,
-				GenerationID: claim.GenerationID,
-				FactKey:      warningKey,
-				URI:          safeSource,
-				RecordID:     safeSource,
-			},
-			Payload: payload,
-		}},
-		Statuses: []sdk.Status{{Class: sdk.StatusWarning, Partial: true, WarningCount: 1, FactCount: 1}},
-	}, nil
 }
 
 func splitS3Locator(locator string) (string, string) {

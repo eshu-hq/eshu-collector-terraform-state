@@ -8,9 +8,7 @@ import (
 	"strings"
 )
 
-// BackendKind identifies the Terraform state backend family. Ported from
-// go/internal/collector/terraformstate (types.go): only the families this
-// satellite can open without operator graph access are resolved here.
+// BackendKind identifies the Terraform state backend family.
 type BackendKind string
 
 const (
@@ -18,19 +16,36 @@ const (
 	BackendLocal BackendKind = "local"
 	// BackendS3 identifies an exact S3 object state backend.
 	BackendS3 BackendKind = "s3"
+	// BackendGCS identifies a Google Cloud Storage state backend.
+	BackendGCS BackendKind = "gcs"
+	// BackendAzureRM identifies an Azure Blob Storage state backend.
+	BackendAzureRM BackendKind = "azurerm"
+	// BackendRemote identifies an HCP Terraform / Terraform Enterprise state backend.
+	BackendRemote BackendKind = "remote"
+
+	// DefaultTFEHostname is the default HCP Terraform API host when hostname is omitted.
+	DefaultTFEHostname = "app.terraform.io"
 )
 
-// StateKey identifies one exact state snapshot source. Ported from the
-// in-tree StateKey; the terragrunt spelling is rejected because this
-// satellite resolves no nested backend indirection.
+// normalizeBackendKind lowercases a configured backend kind and maps the
+// Terraform "cloud" block alias to canonical BackendRemote ("remote").
+func normalizeBackendKind(raw string) BackendKind {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "cloud" {
+		return BackendRemote
+	}
+	return BackendKind(trimmed)
+}
+
+// StateKey identifies one exact state snapshot source.
 type StateKey struct {
 	BackendKind BackendKind
 	Locator     string
 	VersionID   string
 }
 
-// Validate checks that the key names one exact readable state source.
-// It mirrors validateExactCandidateState for the local and s3 families.
+// Validate checks that the key names one exact readable, credential-free state
+// source and never targets a .tflock lock file.
 func (key StateKey) Validate() error {
 	locator := strings.TrimSpace(key.Locator)
 	if locator != key.Locator {
@@ -40,7 +55,10 @@ func (key StateKey) Validate() error {
 	if versionID != key.VersionID {
 		return fmt.Errorf("terraform state source version_id must not have surrounding whitespace")
 	}
-	switch key.BackendKind {
+	if strings.HasSuffix(strings.ToLower(locator), ".tflock") {
+		return fmt.Errorf("state locator must not target a .tflock lock file")
+	}
+	switch normalizeBackendKind(string(key.BackendKind)) {
 	case BackendLocal:
 		if !strings.HasPrefix(locator, "/") {
 			return fmt.Errorf("local state locator must be absolute")
@@ -49,17 +67,13 @@ func (key StateKey) Validate() error {
 			return fmt.Errorf("local state version_id is unsupported")
 		}
 	case BackendS3:
-		rest, ok := strings.CutPrefix(locator, "s3://")
-		if !ok {
-			return fmt.Errorf("s3 state locator must start with s3://")
-		}
-		bucket, stateKey, ok := strings.Cut(rest, "/")
-		if !ok || strings.TrimSpace(bucket) == "" || strings.TrimSpace(stateKey) == "" {
-			return fmt.Errorf("s3 state locator must include bucket and key")
-		}
-		if strings.HasSuffix(stateKey, "/") {
-			return fmt.Errorf("s3 state locator must name an exact object")
-		}
+		return validateS3Locator(locator)
+	case BackendGCS:
+		return validateGCSLocator(locator)
+	case BackendAzureRM:
+		return validateAzureRMLocator(locator)
+	case BackendRemote:
+		return validateRemoteLocator(locator)
 	default:
 		return fmt.Errorf("unsupported terraform state backend kind %q", key.BackendKind)
 	}
@@ -68,39 +82,49 @@ func (key StateKey) Validate() error {
 
 // DiscoveryBackendFilter scopes backend discovery without naming individual
 // repositories. Empty fields are wildcards; target_scope_id is routing
-// metadata applied to matching candidates. Ported from discovery_types.go.
+// metadata applied to matching candidates.
 type DiscoveryBackendFilter struct {
-	TargetScopeID string
-	BackendKind   BackendKind
-	Bucket        string
-	Key           string
-	Region        string
+	TargetScopeID      string
+	BackendKind        BackendKind
+	Bucket             string
+	Key                string
+	Prefix             string
+	Region             string
+	StorageAccountName string
+	ContainerName      string
+	Hostname           string
+	Organization       string
+	Workspace          string
 }
 
 // DiscoverySeed is one exact operator-approved state locator. PreviousETag
 // stays unset: it is durable freshness metadata the host owns, never claim
-// config. Ported from discovery_types.go.
+// config.
 type DiscoverySeed struct {
-	Kind          BackendKind
-	TargetScopeID string
-	Path          string
-	Bucket        string
-	Key           string
-	Region        string
-	VersionID     string
+	Kind               BackendKind
+	TargetScopeID      string
+	Path               string
+	Bucket             string
+	Key                string
+	Prefix             string
+	Region             string
+	StorageAccountName string
+	ContainerName      string
+	Hostname           string
+	Organization       string
+	Workspace          string
+	VersionID          string
 }
 
-// DiscoveryCandidate is one exact Terraform state object to read. Ported
-// from discovery_types.go, restricted to the fields the satellite resolves.
+// DiscoveryCandidate is one exact Terraform state object to read.
 type DiscoveryCandidate struct {
 	State         StateKey
 	TargetScopeID string
 	Region        string
+	Hostname      string
 }
 
-// Validate checks that the candidate names an exact state source. It mirrors
-// the in-tree DiscoveryCandidate.Validate for the seed and listing paths
-// (the graph/git-local paths stay core-owned).
+// Validate checks that the candidate names an exact state source.
 func (candidate DiscoveryCandidate) Validate() error {
 	if err := candidate.State.Validate(); err != nil {
 		return err
@@ -121,18 +145,20 @@ const (
 	CredentialModeCentralAssumeRole = "central_assume_role"
 )
 
-// TargetScope is the host's per-scope AWS routing and auth envelope: identity,
+// TargetScope is the host's per-scope routing and auth envelope: identity,
 // deployment/credential mode (local workload identity or central STS
-// AssumeRole with optional external_id), plus backend and region allowlists.
+// AssumeRole with optional external_id), plus backend, region, and hostname
+// allowlists.
 type TargetScope struct {
-	TargetScopeID   string
-	Provider        string
-	DeploymentMode  string
-	CredentialMode  string
-	RoleARN         string
-	ExternalID      string
-	AllowedRegions  []string
-	AllowedBackends []string
+	TargetScopeID    string
+	Provider         string
+	DeploymentMode   string
+	CredentialMode   string
+	RoleARN          string
+	ExternalID       string
+	AllowedRegions   []string
+	AllowedBackends  []string
+	AllowedHostnames []string
 }
 
 // LiveConfig is the parsed live-source claim configuration: discovery plus
@@ -159,10 +185,11 @@ func HasLiveDiscovery(config map[string]any) bool {
 }
 
 // ParseLiveConfig parses the host's discovery/target_scopes activation into
-// typed config. It mirrors the in-tree collectorConfiguration JSON shape
-// (config.go ParseDiscoveryConfig) plus the runtime target_scopes envelope,
-// failing closed on malformed values.
+// typed config, failing closed on malformed values or embedded credential keys.
 func ParseLiveConfig(config map[string]any) (LiveConfig, error) {
+	if err := rejectConfigCredentialKeys(config); err != nil {
+		return LiveConfig{}, err
+	}
 	var live LiveConfig
 	discovery, _ := config["discovery"].(map[string]any)
 	if config["discovery"] != nil && discovery == nil {
@@ -202,51 +229,78 @@ func parseBackendFilters(raw any) ([]DiscoveryBackendFilter, error) {
 		if !ok {
 			return nil, fmt.Errorf("config discovery.backend_filters[%d] must be an object", index)
 		}
-		kind, err := optionalConfigString(entry, "backend_kind")
+		filter, err := parseOneBackendFilter(entry)
 		if err != nil {
 			return nil, fmt.Errorf("config discovery.backend_filters[%d]: %w", index, err)
 		}
-		bucket, err := optionalConfigString(entry, "bucket")
-		if err != nil {
-			return nil, fmt.Errorf("config discovery.backend_filters[%d]: %w", index, err)
-		}
-		key, err := optionalConfigString(entry, "key")
-		if err != nil {
-			return nil, fmt.Errorf("config discovery.backend_filters[%d]: %w", index, err)
-		}
-		region, err := optionalConfigString(entry, "region")
-		if err != nil {
-			return nil, fmt.Errorf("config discovery.backend_filters[%d]: %w", index, err)
-		}
-		targetScopeID, err := optionalConfigString(entry, "target_scope_id")
-		if err != nil {
-			return nil, fmt.Errorf("config discovery.backend_filters[%d]: %w", index, err)
-		}
-		filters = append(filters, DiscoveryBackendFilter{
-			TargetScopeID: strings.TrimSpace(targetScopeID),
-			BackendKind:   BackendKind(strings.ToLower(strings.TrimSpace(kind))),
-			Bucket:        strings.TrimSpace(bucket),
-			Key:           strings.Trim(strings.TrimSpace(key), "/"),
-			Region:        strings.ToLower(strings.TrimSpace(region)),
-		})
+		filters = append(filters, filter)
 	}
 	return normalizedBackendFilters(filters), nil
 }
 
-// normalizedBackendFilters drops fully-empty and duplicate filters. Ported
-// from discovery_backend_filter.go.
+func parseOneBackendFilter(entry map[string]any) (DiscoveryBackendFilter, error) {
+	var f DiscoveryBackendFilter
+	var err error
+	if f.TargetScopeID, err = optionalConfigString(entry, "target_scope_id"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	kind, err := optionalConfigString(entry, "backend_kind")
+	if err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	f.BackendKind = normalizeBackendKind(kind)
+	if f.Bucket, err = optionalConfigString(entry, "bucket"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.Key, err = optionalConfigString(entry, "key"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.Prefix, err = optionalConfigString(entry, "prefix"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.Region, err = optionalConfigString(entry, "region"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.StorageAccountName, err = optionalAliasedConfigString(entry, "storage_account_name", "storage_account"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.ContainerName, err = optionalAliasedConfigString(entry, "container_name", "container"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.Hostname, err = optionalConfigString(entry, "hostname"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.Organization, err = optionalConfigString(entry, "organization"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	if f.Workspace, err = optionalConfigString(entry, "workspace"); err != nil {
+		return DiscoveryBackendFilter{}, err
+	}
+	return normalizeOneBackendFilter(f), nil
+}
+
+func normalizeOneBackendFilter(filter DiscoveryBackendFilter) DiscoveryBackendFilter {
+	return DiscoveryBackendFilter{
+		TargetScopeID:      strings.TrimSpace(filter.TargetScopeID),
+		BackendKind:        normalizeBackendKind(string(filter.BackendKind)),
+		Bucket:             strings.TrimSpace(filter.Bucket),
+		Key:                strings.Trim(strings.TrimSpace(filter.Key), "/"),
+		Prefix:             strings.TrimLeft(strings.TrimSpace(filter.Prefix), "/"),
+		Region:             strings.ToLower(strings.TrimSpace(filter.Region)),
+		StorageAccountName: strings.TrimSpace(filter.StorageAccountName),
+		ContainerName:      strings.TrimSpace(filter.ContainerName),
+		Hostname:           strings.ToLower(strings.TrimSpace(filter.Hostname)),
+		Organization:       strings.TrimSpace(filter.Organization),
+		Workspace:          strings.TrimSpace(filter.Workspace),
+	}
+}
+
 func normalizedBackendFilters(filters []DiscoveryBackendFilter) []DiscoveryBackendFilter {
 	normalized := make([]DiscoveryBackendFilter, 0, len(filters))
 	seen := map[DiscoveryBackendFilter]struct{}{}
 	for _, filter := range filters {
-		item := DiscoveryBackendFilter{
-			TargetScopeID: strings.TrimSpace(filter.TargetScopeID),
-			BackendKind:   BackendKind(strings.ToLower(strings.TrimSpace(string(filter.BackendKind)))),
-			Bucket:        strings.TrimSpace(filter.Bucket),
-			Key:           strings.Trim(strings.TrimSpace(filter.Key), "/"),
-			Region:        strings.ToLower(strings.TrimSpace(filter.Region)),
-		}
-		if item.TargetScopeID == "" && item.BackendKind == "" && item.Bucket == "" && item.Key == "" && item.Region == "" {
+		item := normalizeOneBackendFilter(filter)
+		if item == (DiscoveryBackendFilter{}) {
 			continue
 		}
 		if _, ok := seen[item]; ok {
@@ -272,40 +326,72 @@ func parseSeeds(raw any) ([]DiscoverySeed, error) {
 		if !ok {
 			return nil, fmt.Errorf("config discovery.seeds[%d] must be an object", index)
 		}
-		seed := DiscoverySeed{}
-		var err error
-		if seed.TargetScopeID, err = optionalConfigString(entry, "target_scope_id"); err != nil {
-			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
-		}
-		kind, err := optionalConfigString(entry, "kind")
+		seed, err := parseOneSeed(entry)
 		if err != nil {
 			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
 		}
-		seed.Kind = BackendKind(strings.ToLower(strings.TrimSpace(kind)))
-		if seed.Path, err = optionalConfigString(entry, "path"); err != nil {
-			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
-		}
-		seed.Path = strings.TrimSpace(seed.Path)
-		if seed.Bucket, err = optionalConfigString(entry, "bucket"); err != nil {
-			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
-		}
-		seed.Bucket = strings.TrimSpace(seed.Bucket)
-		if seed.Key, err = optionalConfigString(entry, "key"); err != nil {
-			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
-		}
-		seed.Key = strings.Trim(strings.TrimSpace(seed.Key), "/")
-		if seed.Region, err = optionalConfigString(entry, "region"); err != nil {
-			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
-		}
-		seed.Region = strings.ToLower(strings.TrimSpace(seed.Region))
-		if seed.VersionID, err = optionalConfigString(entry, "version_id"); err != nil {
-			return nil, fmt.Errorf("config discovery.seeds[%d]: %w", index, err)
-		}
-		seed.VersionID = strings.TrimSpace(seed.VersionID)
-		seed.TargetScopeID = strings.TrimSpace(seed.TargetScopeID)
 		seeds = append(seeds, seed)
 	}
 	return seeds, nil
+}
+
+func parseOneSeed(entry map[string]any) (DiscoverySeed, error) {
+	var seed DiscoverySeed
+	var err error
+	if seed.TargetScopeID, err = optionalConfigString(entry, "target_scope_id"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	kind, err := optionalConfigString(entry, "kind")
+	if err != nil {
+		return DiscoverySeed{}, err
+	}
+	seed.Kind = normalizeBackendKind(kind)
+	if seed.Path, err = optionalConfigString(entry, "path"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Bucket, err = optionalConfigString(entry, "bucket"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Key, err = optionalConfigString(entry, "key"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Prefix, err = optionalConfigString(entry, "prefix"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Region, err = optionalConfigString(entry, "region"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.StorageAccountName, err = optionalAliasedConfigString(entry, "storage_account_name", "storage_account"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.ContainerName, err = optionalAliasedConfigString(entry, "container_name", "container"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Hostname, err = optionalConfigString(entry, "hostname"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Organization, err = optionalConfigString(entry, "organization"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.Workspace, err = optionalConfigString(entry, "workspace"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	if seed.VersionID, err = optionalConfigString(entry, "version_id"); err != nil {
+		return DiscoverySeed{}, err
+	}
+	seed.TargetScopeID = strings.TrimSpace(seed.TargetScopeID)
+	seed.Path = strings.TrimSpace(seed.Path)
+	seed.Bucket = strings.TrimSpace(seed.Bucket)
+	seed.Key = strings.TrimLeft(strings.TrimSpace(seed.Key), "/")
+	seed.Prefix = strings.TrimLeft(strings.TrimSpace(seed.Prefix), "/")
+	seed.Region = strings.ToLower(strings.TrimSpace(seed.Region))
+	seed.StorageAccountName = strings.TrimSpace(seed.StorageAccountName)
+	seed.ContainerName = strings.TrimSpace(seed.ContainerName)
+	seed.Hostname = strings.ToLower(strings.TrimSpace(seed.Hostname))
+	seed.Organization = strings.TrimSpace(seed.Organization)
+	seed.Workspace = strings.TrimSpace(seed.Workspace)
+	seed.VersionID = strings.TrimSpace(seed.VersionID)
+	return seed, nil
 }
 
 func parseTargetScopes(raw any) ([]TargetScope, error) {
@@ -322,124 +408,65 @@ func parseTargetScopes(raw any) ([]TargetScope, error) {
 		if !ok {
 			return nil, fmt.Errorf("config target_scopes[%d] must be an object", index)
 		}
-		scope := TargetScope{}
-		var err error
-		if scope.TargetScopeID, err = optionalConfigString(entry, "target_scope_id"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		scope.TargetScopeID = strings.TrimSpace(scope.TargetScopeID)
-		if scope.TargetScopeID == "" {
-			return nil, fmt.Errorf("config target_scopes[%d].target_scope_id must not be blank", index)
-		}
-		if scope.Provider, err = optionalConfigString(entry, "provider"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		scope.Provider = strings.ToLower(strings.TrimSpace(scope.Provider))
-		if scope.DeploymentMode, err = optionalConfigString(entry, "deployment_mode"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		scope.DeploymentMode = strings.ToLower(strings.TrimSpace(scope.DeploymentMode))
-		if scope.CredentialMode, err = optionalConfigString(entry, "credential_mode"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		scope.CredentialMode = strings.ToLower(strings.TrimSpace(scope.CredentialMode))
-		if scope.RoleARN, err = optionalConfigString(entry, "role_arn"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		if strings.TrimSpace(scope.RoleARN) != scope.RoleARN {
-			return nil, fmt.Errorf("config target_scopes[%d].role_arn must not have surrounding whitespace", index)
-		}
-		if scope.ExternalID, err = optionalConfigString(entry, "external_id"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		if strings.TrimSpace(scope.ExternalID) != scope.ExternalID {
-			return nil, fmt.Errorf("config target_scopes[%d].external_id must not have surrounding whitespace", index)
-		}
-		if err := validateTargetScopeAuth(index, scope); err != nil {
+		scope, err := parseOneTargetScope(index, entry)
+		if err != nil {
 			return nil, err
-		}
-		if scope.AllowedRegions, err = optionalConfigStringList(entry, "allowed_regions"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
-		}
-		if scope.AllowedBackends, err = optionalConfigStringList(entry, "allowed_backends"); err != nil {
-			return nil, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 		}
 		scopes = append(scopes, scope)
 	}
 	return scopes, nil
 }
 
-func validateTargetScopeAuth(index int, scope TargetScope) error {
-	switch scope.CredentialMode {
-	case "":
-		if scope.DeploymentMode == "central" {
-			return fmt.Errorf("config target_scopes[%d] central deployment requires credential_mode %q", index, CredentialModeCentralAssumeRole)
-		}
-		if scope.RoleARN != "" || scope.ExternalID != "" {
-			return fmt.Errorf("config target_scopes[%d] role_arn and external_id require credential_mode %q", index, CredentialModeCentralAssumeRole)
-		}
-	case CredentialModeLocalWorkloadIdentity:
-		if scope.DeploymentMode == "central" {
-			return fmt.Errorf("config target_scopes[%d] central deployment requires credential_mode %q", index, CredentialModeCentralAssumeRole)
-		}
-		if scope.RoleARN != "" || scope.ExternalID != "" {
-			return fmt.Errorf("config target_scopes[%d] role_arn and external_id are unsupported for %q", index, CredentialModeLocalWorkloadIdentity)
-		}
-	case CredentialModeCentralAssumeRole:
-		if scope.DeploymentMode != "" && scope.DeploymentMode != "central" {
-			return fmt.Errorf("config target_scopes[%d] %q requires deployment_mode \"central\"", index, CredentialModeCentralAssumeRole)
-		}
-		if !isValidIAMRoleARN(scope.RoleARN) {
-			return fmt.Errorf("config target_scopes[%d] valid role_arn is required for %q", index, CredentialModeCentralAssumeRole)
-		}
-	default:
-		return fmt.Errorf("config target_scopes[%d] credential_mode %q is unsupported", index, scope.CredentialMode)
+func parseOneTargetScope(index int, entry map[string]any) (TargetScope, error) {
+	scope := TargetScope{}
+	var err error
+	if scope.TargetScopeID, err = optionalConfigString(entry, "target_scope_id"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 	}
-	return nil
-}
-
-func isValidIAMRoleARN(roleARN string) bool {
-	if roleARN == "" || strings.TrimSpace(roleARN) != roleARN {
-		return false
+	scope.TargetScopeID = strings.TrimSpace(scope.TargetScopeID)
+	if scope.TargetScopeID == "" {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d].target_scope_id must not be blank", index)
 	}
-	if !strings.HasPrefix(roleARN, "arn:") {
-		return false
+	if scope.Provider, err = optionalConfigString(entry, "provider"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 	}
-	parts := strings.SplitN(roleARN, ":", 6)
-	if len(parts) != 6 {
-		return false
+	scope.Provider = strings.ToLower(strings.TrimSpace(scope.Provider))
+	if scope.DeploymentMode, err = optionalConfigString(entry, "deployment_mode"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 	}
-	return parts[1] != "" && parts[2] == "iam" && parts[3] == "" && parts[4] != "" && strings.HasPrefix(parts[5], "role/") && len(parts[5]) > len("role/")
-}
-
-func optionalConfigString(entry map[string]any, key string) (string, error) {
-	raw, ok := entry[key]
-	if !ok || raw == nil {
-		return "", nil
+	scope.DeploymentMode = strings.ToLower(strings.TrimSpace(scope.DeploymentMode))
+	if scope.CredentialMode, err = optionalConfigString(entry, "credential_mode"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 	}
-	value, ok := raw.(string)
-	if !ok {
-		return "", fmt.Errorf("%q must be a string", key)
+	scope.CredentialMode = strings.ToLower(strings.TrimSpace(scope.CredentialMode))
+	if scope.RoleARN, err = optionalConfigString(entry, "role_arn"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 	}
-	return value, nil
-}
-
-func optionalConfigStringList(entry map[string]any, key string) ([]string, error) {
-	raw, ok := entry[key]
-	if !ok || raw == nil {
-		return nil, nil
+	if strings.TrimSpace(scope.RoleARN) != scope.RoleARN {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d].role_arn must not have surrounding whitespace", index)
 	}
-	items, ok := raw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("%q must be an array of strings", key)
+	if scope.ExternalID, err = optionalConfigString(entry, "external_id"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
 	}
-	values := make([]string, 0, len(items))
-	for _, item := range items {
-		value, ok := item.(string)
-		if !ok {
-			return nil, fmt.Errorf("%q must be an array of strings", key)
-		}
-		values = append(values, strings.ToLower(strings.TrimSpace(value)))
+	if strings.TrimSpace(scope.ExternalID) != scope.ExternalID {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d].external_id must not have surrounding whitespace", index)
 	}
-	return values, nil
+	if err := validateTargetScopeAuth(index, scope); err != nil {
+		return TargetScope{}, err
+	}
+	if scope.AllowedRegions, err = optionalConfigStringList(entry, "allowed_regions"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
+	}
+	allowedBackends, err := optionalConfigStringList(entry, "allowed_backends")
+	if err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
+	}
+	for i, kind := range allowedBackends {
+		allowedBackends[i] = string(normalizeBackendKind(kind))
+	}
+	scope.AllowedBackends = allowedBackends
+	if scope.AllowedHostnames, err = optionalConfigStringList(entry, "allowed_hostnames"); err != nil {
+		return TargetScope{}, fmt.Errorf("config target_scopes[%d]: %w", index, err)
+	}
+	return scope, nil
 }

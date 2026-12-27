@@ -3,9 +3,11 @@
 Start from [config.example.yaml](../../config.example.yaml) and adjust.
 You have two ways to feed it state. With `source.input` set, the
 collector reads one local state file. Without it, `discovery` plus
-`target_scopes` takes the live S3 path: bucket filters resolve to
-exact state objects, and each candidate must pass the target-scope
-allow-list before it's read.
+`target_scopes` takes the live remote-backend path across S3 (`s3`),
+Google Cloud Storage (`gcs`), Azure Blob Storage (`azurerm`), and HCP
+Terraform / Terraform Enterprise (`remote`, with `cloud` accepted as an
+input alias and normalized to `remote`). Each candidate must pass the
+target-scope allow-list before it is read.
 
 | Name | Required | Default | What it does |
 |---|---|---|---|
@@ -19,18 +21,21 @@ allow-list before it's read.
 | `config.limits.maxRecordsPerClaim` | No | `5000` | Maximum facts in one claim |
 | `config.limits.maxPayloadBytes` | No | `65536` | Maximum bytes in one fact payload |
 | `config.limits.claimTimeoutSeconds` | No | `300` | Maximum wall-clock seconds for one claim |
-| `config.discovery.backend_filters[]` | For live S3 | None | Bucket, region, backend kind, and target scope to search |
-| `config.target_scopes[]` | For live S3 | None | Allow-list and auth: provider, regions, backends, `deployment_mode`, `credential_mode` (`local_workload_identity` or `central_assume_role`), `role_arn`, `external_id` |
-| `AWS_ROLE_ARN` (env) | For IRSA | Unset | Workload role ARN exchanged via STS `AssumeRoleWithWebIdentity` |
-| `AWS_WEB_IDENTITY_TOKEN_FILE` (env) | For IRSA | Unset | Projected service-account token path for the IRSA exchange |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (env) | Without IRSA | Unset | Process-environment credential pair |
-| `AWS_SESSION_TOKEN` (env) | No | Unset | Session token when the environment triple is temporary |
-| `AWS_S3_ENDPOINT` (env) | No | Unset uses AWS regional endpoints | Trusted S3-compatible base URL (MinIO or offline mirror) |
-| `AWS_STS_ENDPOINT` (env) | No | Unset uses the AWS default | Endpoint for STS `AssumeRoleWithWebIdentity` and `AssumeRole` exchanges |
+| `config.discovery.seeds[]` | For exact live states | None | Exact operator locators: `kind` (`s3`, `gcs`, `azurerm`, `remote`/`cloud`, `local`), `bucket`/`key`/`prefix`/`region` (S3/GCS), `storage_account_name` (`storage_account` alias) + `container_name` (`container` alias) + `key` (AzureRM), `hostname`/`organization`/`workspace` (remote/cloud), optional `version_id` |
+| `config.discovery.backend_filters[]` | For live discovery | None | Backend listing or exact filters: `backend_kind`, `target_scope_id`, `bucket`, `key`, `prefix`, `region` (S3), `storage_account_name`/`container_name` (AzureRM), `hostname`/`organization`/`workspace` (remote/cloud) |
+| `config.target_scopes[]` | For live discovery | None | Allow-lists and AWS auth: `target_scope_id`, `provider`, `allowed_backends` (all backends), `allowed_regions` (S3 only), `allowed_hostnames` (remote/cloud only), `deployment_mode`, `credential_mode` (`local_workload_identity` or `central_assume_role`), `role_arn`, `external_id` |
+| `AWS_ROLE_ARN` / `AWS_WEB_IDENTITY_TOKEN_FILE` (env) | For AWS IRSA | Unset | Workload role ARN and projected token path exchanged via STS `AssumeRoleWithWebIdentity` |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` (env) | Without IRSA | Unset | Process-environment AWS credential pair/triple |
+| `AWS_S3_ENDPOINT` / `AWS_STS_ENDPOINT` (env) | No | AWS regional endpoints | Trusted S3-compatible / STS base URL overrides |
+| `ESHU_TFSTATE_GCS_ENDPOINT` (env) | No | `https://storage.googleapis.com` | Trusted GCS JSON API v1 base URL override |
+| `AZURE_ENVIRONMENT` (env) | No | `public` (`core.windows.net`) | Azure cloud selector: `public`, `usgovernment`, or `china` |
+| `ESHU_TFSTATE_AZURE_BLOB_ENDPOINT` (env) | No | `https://{account}.blob.{suffix}` | Trusted Azure Blob REST base URL override |
+| `ESHU_TFSTATE_TFE_TOKEN` / `TFE_TOKEN` / `TF_TOKEN_<HOST>` (env) | For `remote`/`cloud` | Unset | Read-only HCP Terraform / TFE Bearer API token (precedence order; never reads `~/.terraformrc`) |
+| `ESHU_TFSTATE_TFE_ENDPOINT` (env) | No | `https://<hostname>` | Trusted HCP Terraform / TFE API base URL override |
 | `COLLECTOR_IMAGE_REF` (env, seed only) | For `collector seed` without `--image-ref` | Unset | Digest-pinned image reference stamped into the seeded manifest |
-| `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Unset uses built-in drift allowlist | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles |
+| `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Embedded multi-major provider schemas (`terraformschema.Default()`) | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles; a set-but-bad directory fails closed |
 | `ESHU_TFSTATE_REDACTION_KEY` (env) | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |
-| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list (include any built-in names you still want redacted) |
+| `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (env) | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (env) | No | `default-v1` | Operator version label reported as `redaction_rule_set_version` on the stderr health line |
 
 Local flags mirror the file form: `--input`, `--source-uri`,
@@ -42,64 +47,66 @@ values fail.
 go run ./cmd/collector --input ./testdata/complete.json
 ```
 
-Endpoint overrides need care. They must be credential-free `http`
-or `https` base URLs with no query or fragment.
-Instance-metadata addresses are refused, plain `http` is accepted
-only on loopback (and, for S3 only, single-label in-cluster names
-such as `http://minio:9000`), and error text never echoes the
-value. There's no credential key anywhere in config.
+## Credential-free locators and safety
 
-If `ESHU_TERRAFORM_SCHEMA_DIR` is set, it must point to a readable
-directory containing one or more `.json` or `.json.gz` Terraform
-provider schema files (`terraform providers schema -json`), which are
-merged on top of the built-in drift allowlist. When explicitly set, a
-missing, unreadable, empty, or corrupt schema directory fails closed
-instead of silently falling back to the built-in allowlist. Hard-sensitive attributes (such as `aws_ecs_task_definition.container_definitions`,
-`aws_batch_job_definition.container_properties`, `aws_lambda_function.environment`,
-and `aws_ssm_parameter.value`) and any attribute or block marked `"sensitive": true`
-in a loaded provider schema bundle remain redacted even when present in an
-operator-supplied schema bundle.
+`ParseLiveConfig` fails closed if any credential key (`token`, `secret`,
+`password`, `access_key`, `secret_access_key`, `client_secret`,
+`sas_token`, `account_key`, `credentials`, `connection_string`) appears
+anywhere in config. Canonical credential-free locator formats match
+Eshu core:
 
-Set `ESHU_TFSTATE_REDACTION_KEY` from a Secret in production so redaction
-HMAC markers stay stable across collector restarts while preventing offline
-dictionary guessing. When unset, the collector generates a 32-byte ephemeral
-CSPRNG key per process (never a hard-coded constant) and reports
-`"redaction_key_mode":"ephemeral"` on its stderr health line alongside
-`"redaction_rule_set_version"`. Optional
-`ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` (comma-separated attribute names;
-when non-empty, replaces the built-in sensitive key list, so include any
-built-in names you still want redacted) and
-`ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` (default `default-v1`) customize
-the redaction policy.
+- `s3`: `s3://<bucket>/<key>`
+- `gcs`: `gs://<bucket>/<object>`
+- `azurerm`: `azurerm://<storage_account_name>/<container_name>/<key>`
+- `remote` (alias `cloud`): `tfe://<hostname>/<organization>/<workspace>` (default hostname `app.terraform.io`)
+
+Prefix listings on S3, GCS, and AzureRM automatically skip `.tflock`
+lockfiles and `.tfstate.backup` files without requiring a `.tfstate`
+suffix, and explicit `.tflock` seeds fail validation closed. OpenTofu
+encrypted state documents (`unsupported_encrypted_state`) and legacy
+non-v4 state files (`unsupported_state_version`, such as `version: 3`)
+emit zero resource facts and degrade cleanly to `ResultPartial` with a
+classified `terraform_state_warning` carrying a per-candidate stable
+key and zero ciphertext or metadata leaks.
+
+Endpoint overrides must be credential-free `http` or `https` base URLs
+with no query or fragment. Instance-metadata addresses
+(`169.254.0.0/16`, link-local IPv6, `metadata.google.internal`,
+`instance-data`) are refused, plain `http` is accepted only on loopback
+(and, for S3 only, single-label in-cluster names such as
+`http://minio:9000`), and error text never echoes locators or tokens.
+
+## Provider schemas and redaction
+
+By default, the collector loads the real embedded multi-major provider
+schema catalog from `github.com/eshu-hq/eshu-sdk/terraformschema`
+(including AWS v5/v6, Google/Google-Beta, AzureRM, Vault, Snowflake,
+Datadog, Okta, and more) merged with the built-in drift allowlist and
+hard-sensitive attribute table. Attributes marked `sensitive` or
+`write_only` (including `_wo` paths) fail closed across all bundled
+majors. Setting `ESHU_TERRAFORM_SCHEMA_DIR` loads operator-supplied
+`.json` / `.json.gz` schema bundles via `terraformschema.LoadFromDir`
+and fails closed on missing, empty, unreadable, or corrupt directories.
+
+Set `ESHU_TFSTATE_REDACTION_KEY` from a Secret in production so
+redaction HMAC markers stay stable across restarts. When unset, the
+collector generates a 32-byte ephemeral CSPRNG key per process and
+reports `"redaction_key_mode":"ephemeral"` on stderr.
 
 ## Credentials and least privilege
 
-Live S3 reads start from ambient workload credentials: IRSA web
-identity first (the Kubernetes service account identity exchanged
-for AWS credentials), then the standard process environment
-credential variables. When a target scope specifies
-`deployment_mode: central` and `credential_mode: central_assume_role`
-with a `role_arn` (and optional `external_id`), the collector chains
-a SigV4-signed STS `AssumeRole` exchange on top of those ambient
-credentials and caches short-lived session credentials per scope
-until expiry. No static secret key exists in config, and source
-credentials, role ARNs, and external IDs never enter fact payloads,
-source URIs, logs, error messages, or statuses. Source URIs that
-embed `user:secret@host` or `password=`, `secret=`, or `token=` query
-values are refused.
+Grant read-only access only:
 
-The exact policy lives in [S3 read-only IAM policy](s3-readonly-iam-policy.md):
-`s3:ListBucket` on the state bucket plus `s3:GetObject` on the state
-prefix, with optional `sts:AssumeRole` (central cross-account scopes)
-and `kms:Decrypt` (SSE-KMS buckets) statements. Grant that and stop
-there: the collector never writes state.
+- [S3 read-only IAM policy](s3-readonly-iam-policy.md) (`s3:ListBucket` + `s3:GetObject`, optional `sts:AssumeRole` / `kms:Decrypt`)
+- [GCS read-only IAM policy](gcs-readonly-iam-policy.md) (`roles/storage.objectViewer` via ADC / Workload Identity)
+- [AzureRM read-only RBAC policy](azurerm-readonly-rbac-policy.md) (`Storage Blob Data Reader` via Entra ID Workload Identity / Managed Identity)
+- [HCP Terraform / TFE read-only token policy](tfe-readonly-token-policy.md) (read-only state Team API Token via env)
 
 ## Claim budget
 
 One claim is bounded by the limits above (defaults: 5,000 records,
-65,536 payload bytes per fact, 300 seconds) and a retry queue
-bound of 8, past which the collector fails terminal instead of
-queuing forever.
+65,536 payload bytes per fact, 300 seconds) and a 32 MiB state document
+ceiling.
 
 ---
 

@@ -6,6 +6,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -100,11 +101,19 @@ func resolveLimits(raw ResourceUse) ResourceUse {
 }
 
 func resolveCollectStateKey(opts CollectOptions) StateKey {
-	backend := opts.BackendKind
+	backend := normalizeBackendKind(string(opts.BackendKind))
 	if strings.TrimSpace(string(backend)) == "" {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts.SourceURI)), "s3://") {
+		lowerURI := strings.ToLower(strings.TrimSpace(opts.SourceURI))
+		switch {
+		case strings.HasPrefix(lowerURI, "s3://"):
 			backend = BackendS3
-		} else {
+		case strings.HasPrefix(lowerURI, "gs://"):
+			backend = BackendGCS
+		case strings.HasPrefix(lowerURI, "azurerm://"):
+			backend = BackendAzureRM
+		case strings.HasPrefix(lowerURI, "tfe://"):
+			backend = BackendRemote
+		default:
 			backend = BackendLocal
 		}
 	}
@@ -176,6 +185,21 @@ func Collect(claim sdk.Claim, state io.Reader, opts CollectOptions) (sdk.Result,
 		MaxFactsPerClaim: limits.MaxRecordsPerClaim,
 	})
 	if err != nil {
+		if errors.Is(err, ErrStateEncrypted) {
+			return liveWarningPartialResult(claim, source, observedAt, limits, WarningKindUnsupportedEncryptedState, ReasonEncryptedState, nil)
+		}
+		var versionErr *UnsupportedStateVersionError
+		if errors.As(err, &versionErr) {
+			return liveWarningPartialResult(
+				claim,
+				source,
+				observedAt,
+				limits,
+				WarningKindUnsupportedStateVersion,
+				ReasonUnsupportedStateVersion,
+				map[string]any{"state_version": versionErr.Version},
+			)
+		}
 		return sdk.Result{}, err
 	}
 	if parsed.ExceedsRecordCap || len(parsed.Facts) > limits.MaxRecordsPerClaim {

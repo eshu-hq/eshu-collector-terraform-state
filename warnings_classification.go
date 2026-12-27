@@ -23,6 +23,10 @@ const (
 	ActionabilityAcceptedNormalization = "accepted_normalization"
 	// ActionabilitySourceNormalizationReview marks non-blocking source-shape review.
 	ActionabilitySourceNormalizationReview = "source_normalization_review"
+	// ActionabilityOperatorActionRequired marks unsupported source posture needing operator action.
+	ActionabilityOperatorActionRequired = "operator_action_required"
+	// ActionabilityUpgradeStateFormat marks legacy state versions needing format upgrade.
+	ActionabilityUpgradeStateFormat = "upgrade_state_format"
 )
 
 const (
@@ -47,6 +51,15 @@ const (
 	// ReasonSourceMissing means the state object was absent from backend
 	// discovery or missing at read time.
 	ReasonSourceMissing = "source_missing"
+	// WarningKindUnsupportedEncryptedState marks an OpenTofu encrypted state document.
+	WarningKindUnsupportedEncryptedState = "unsupported_encrypted_state"
+	// ReasonEncryptedState means the state document uses OpenTofu client-side state encryption.
+	ReasonEncryptedState = "opentofu_state_encryption"
+	// WarningKindUnsupportedStateVersion marks a Terraform state document whose
+	// state format version is not v4 (e.g. legacy version 3).
+	WarningKindUnsupportedStateVersion = "unsupported_state_version"
+	// ReasonUnsupportedStateVersion means the state document uses an unsupported state format version.
+	ReasonUnsupportedStateVersion = "unsupported_state_version"
 )
 
 const (
@@ -87,8 +100,22 @@ func ClassifyWarning(warningKind string, reason string) (WarningClassification, 
 		}
 	case WarningKindStateMissing:
 		switch reason {
-		case reasonSourceMissing, "s3_not_found", "path_not_found":
+		case reasonSourceMissing, "s3_not_found", "gcs_not_found", "azurerm_not_found", "tfe_not_found", "path_not_found":
 			return blockingEvidenceClassification(), true
+		}
+	case WarningKindUnsupportedEncryptedState:
+		if reason == ReasonEncryptedState {
+			return WarningClassification{
+				Severity:      SeverityWarning,
+				Actionability: ActionabilityOperatorActionRequired,
+			}, true
+		}
+	case WarningKindUnsupportedStateVersion:
+		if reason == ReasonUnsupportedStateVersion {
+			return WarningClassification{
+				Severity:      SeverityWarning,
+				Actionability: ActionabilityUpgradeStateFormat,
+			}, true
 		}
 	case WarningKindMissingIdentity:
 		if reason == ReasonMissingLineage {

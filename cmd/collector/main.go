@@ -126,7 +126,10 @@ func logBlockingWarnings(stderr io.Writer, result sdk.Result) {
 			continue
 		}
 		kind := fact.Payload["warning_kind"]
-		if kind != collector.WarningKindMissingIdentity && kind != collector.WarningKindStateMissing {
+		if kind != collector.WarningKindMissingIdentity &&
+			kind != collector.WarningKindStateMissing &&
+			kind != collector.WarningKindUnsupportedEncryptedState &&
+			kind != collector.WarningKindUnsupportedStateVersion {
 			continue
 		}
 		line, err := json.Marshal(map[string]any{
@@ -240,7 +243,7 @@ type stdioPlan struct {
 // misconfigured endpoint fails the claim closed instead of misdirecting
 // signed reads.
 var liveReaderFactory = func() (collector.SourceReader, error) {
-	return collector.NewHTTPS3Reader(os.Getenv, nil)
+	return collector.NewMultiBackendReader(os.Getenv, nil)
 }
 
 // parseSDKStdio decodes and validates one collector SDK host request. It
