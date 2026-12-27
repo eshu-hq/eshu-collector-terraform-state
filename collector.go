@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +64,16 @@ type CollectOptions struct {
 	// Limits bounds one claim's emission. Each non-positive field selects
 	// its DefaultResourceUse value.
 	Limits ResourceUse
+	// StateRef is the locator hash bound into cursor comparisons. Empty
+	// selects StateRefHash of the resolved source key.
+	StateRef string
+	// Prior is the host cursor that already passed its guards. When the
+	// observed (lineage, serial, ETag, state ref) all equal it, the claim
+	// returns ResultUnchanged. Nil forces a full read and emit.
+	Prior *PriorCursor
+	// CursorObs, when non-nil, receives the tokens needed to build the
+	// cursor update for this claim.
+	CursorObs *CursorObservation
 }
 
 // Contract returns the SDK fact families this collector may emit: the seven
@@ -216,6 +227,24 @@ func Collect(claim sdk.Claim, state io.Reader, opts CollectOptions) (sdk.Result,
 	}
 
 	hint := stateFreshnessHintForIdentity(parsed.Lineage, parsed.Serial)
+	stateRef := strings.TrimSpace(opts.StateRef)
+	if stateRef == "" {
+		stateRef = StateRefHash(source)
+	}
+	opts.CursorObs.observe(parsed.Lineage, parsed.Serial, opts.ETag, stateRef)
+	// Source warnings must reach the host as facts, so they bypass the
+	// cursor's unchanged shortcut and force a full emit.
+	if len(opts.SourceWarnings) == 0 && opts.Prior.matches(
+		LineageToken(parsed.Lineage),
+		strconv.FormatInt(parsed.Serial, 10),
+		CursorETag(opts.ETag),
+		stateRef,
+	) {
+		if opts.CursorObs != nil {
+			opts.CursorObs.MatchedPrior = true
+		}
+		return unchangedFromCursor(claim, observedAt, hint), nil
+	}
 	if isUnchangedSerialDigest(opts.PreviousDigest, parsed.Lineage, parsed.Serial) {
 		return sdk.Result{
 			ProtocolVersion: sdk.ProtocolVersionV1Alpha1,

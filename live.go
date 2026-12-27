@@ -122,6 +122,12 @@ type DiscoveryCandidate struct {
 	TargetScopeID string
 	Region        string
 	Hostname      string
+	// IfNoneMatch, when set, is the stored object ETag (quotes stripped) a
+	// reader sends as If-None-Match. A matching object returns
+	// StateObject.NotModified with no body; a rejected condition (412/410)
+	// returns ErrStateConditionFailed. It is set by the cursor logic only,
+	// never by discovery or claim config.
+	IfNoneMatch string
 }
 
 // Validate checks that the candidate names an exact state source.

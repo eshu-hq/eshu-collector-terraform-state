@@ -318,7 +318,13 @@ func collectLiveCandidate(
 	if err != nil {
 		return sdk.Result{}, err
 	}
-	object, err := scopedReader.ReadState(ctx, candidate)
+	stateRef := StateRefHash(candidate.State)
+	object, conditionFailed, err := readLiveState(ctx, scopedReader, candidate, opts.Prior.conditionalETag(stateRef))
+	if conditionFailed {
+		// 412/410: the stored validator is untrustworthy, so the retried
+		// body must emit in full rather than match the stored cursor.
+		opts.Prior = nil
+	}
 	if err != nil {
 		switch {
 		case isStateMissing(err):
@@ -330,6 +336,14 @@ func collectLiveCandidate(
 		default:
 			return sdk.Result{}, err
 		}
+	}
+	if object.NotModified {
+		// HTTP 304: the stored ETag still names this exact object, so the
+		// stored cursor already describes it. Nothing was downloaded or parsed.
+		if opts.CursorObs != nil {
+			opts.CursorObs.MatchedPrior = true
+		}
+		return unchangedFromCursor(claim, observedAt, unchangedHintFromPrior(opts.Prior)), nil
 	}
 	if int64(len(object.Body)) > maxLiveStateBytes {
 		return liveWarningPartialResult(claim, candidate.State, observedAt, limits, "state_too_large", "size_limit", nil)
@@ -348,6 +362,9 @@ func collectLiveCandidate(
 		SchemaResolver: opts.SchemaResolver,
 		SourceWarnings: opts.SourceWarnings,
 		Limits:         limits,
+		StateRef:       stateRef,
+		Prior:          opts.Prior,
+		CursorObs:      opts.CursorObs,
 	}
 	result, err := Collect(claim, bytes.NewReader(object.Body), candidateOpts)
 	if err != nil {

@@ -51,7 +51,12 @@ type scopedHTTPS3Reader struct {
 }
 
 func (scoped *scopedHTTPS3Reader) GetObject(ctx context.Context, bucket, key, region string) (StateObject, error) {
-	return scoped.base.getObjectWithScope(ctx, bucket, key, region, scoped.roleARN, scoped.externalID)
+	return scoped.base.getObjectWithScope(ctx, bucket, key, region, scoped.roleARN, scoped.externalID, "")
+}
+
+// GetObjectIfNoneMatch is the assume-role-bound conditional read.
+func (scoped *scopedHTTPS3Reader) GetObjectIfNoneMatch(ctx context.Context, bucket, key, region, etag string) (StateObject, error) {
+	return scoped.base.getObjectWithScope(ctx, bucket, key, region, scoped.roleARN, scoped.externalID, etag)
 }
 
 func (scoped *scopedHTTPS3Reader) ListKeys(ctx context.Context, bucket, region, prefix string) ([]string, error) {

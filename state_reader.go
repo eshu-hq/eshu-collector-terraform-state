@@ -340,6 +340,9 @@ func (a sourceReaderAsStateReader) ReadState(ctx context.Context, candidate Disc
 		return StateObject{}, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
 	}
 	bucket, key := splitS3Locator(candidate.State.Locator)
+	if conditional, ok := a.reader.(ConditionalSourceReader); ok && candidate.IfNoneMatch != "" {
+		return conditional.GetObjectIfNoneMatch(ctx, bucket, key, candidate.Region, candidate.IfNoneMatch)
+	}
 	return a.reader.GetObject(ctx, bucket, key, candidate.Region)
 }
 
