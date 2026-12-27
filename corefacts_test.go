@@ -46,7 +46,7 @@ func coreTestAuthorization(t *testing.T) (*conformance.CoreFactContext, []string
 	copy(reserved, kinds)
 	return &conformance.CoreFactContext{
 		ComponentID:      ComponentID,
-		ComponentVersion: "0.1.0",
+		ComponentVersion: "0.2.0",
 		Facts:            facts,
 	}, reserved
 }
