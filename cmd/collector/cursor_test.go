@@ -403,8 +403,10 @@ func TestStaticPreviousDigestStillAppliesWithoutAValidCursor(t *testing.T) {
 	}
 }
 
-// TestPartialResultHoldsCursor proves a partial claim emits an explicit hold.
-func TestPartialResultHoldsCursor(t *testing.T) {
+// TestPartialResultEmitsUnconfirmedSentinel proves a partial claim emits the
+// unconfirmed sentinel advance (hold=false, empty etag/serial/watermark_at/metadata)
+// rather than holding a prior clean cursor.
+func TestPartialResultEmitsUnconfirmedSentinel(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -416,15 +418,14 @@ func TestPartialResultHoldsCursor(t *testing.T) {
 	if out.Result.State != sdk.ResultPartial {
 		t.Fatalf("result = %s, want partial", out.Result.State)
 	}
-	if out.Cursor == nil || !out.Cursor.Hold || out.Cursor.CursorValue != "" || len(out.Cursor.Metadata) != 0 {
-		t.Fatalf("cursor = %+v, want exactly {hold:true}", out.Cursor)
-	}
+	assertUnconfirmedSentinel(t, out.Cursor)
 	assertDecisions(t, out.Stderr, "miss", "held:partial")
 }
 
-// TestDegradedCompleteHoldsCursor proves a complete result carrying a
-// warning fact holds the cursor rather than advancing it.
-func TestDegradedCompleteHoldsCursor(t *testing.T) {
+// TestDegradedCompleteEmitsUnconfirmedSentinel proves a complete result
+// carrying a warning fact emits the unconfirmed sentinel rather than advancing
+// or holding a prior clean cursor.
+func TestDegradedCompleteEmitsUnconfirmedSentinel(t *testing.T) {
 	t.Parallel()
 
 	claim := cursorClaim{obs: &collector.CursorObservation{Observed: true, Lineage: "l", Serial: "1", StateRef: "r"}, now: cursorT0}
@@ -435,9 +436,7 @@ func TestDegradedCompleteHoldsCursor(t *testing.T) {
 	}
 	var stderr bytes.Buffer
 	update := claim.finish(&stderr, result)
-	if update == nil || !update.Hold {
-		t.Fatalf("update = %+v, want a hold", update)
-	}
+	assertUnconfirmedSentinel(t, update)
 	assertDecisions(t, stderr.String(), "held:degraded")
 }
 

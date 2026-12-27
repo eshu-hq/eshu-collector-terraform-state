@@ -319,7 +319,11 @@ func collectLiveCandidate(
 		return sdk.Result{}, err
 	}
 	stateRef := StateRefHash(candidate.State)
-	object, conditionFailed, err := readLiveState(ctx, scopedReader, candidate, opts.Prior.conditionalETag(stateRef))
+	ifNoneMatch := ""
+	if len(opts.SourceWarnings) == 0 {
+		ifNoneMatch = opts.Prior.conditionalETag(stateRef)
+	}
+	object, conditionFailed, err := readLiveState(ctx, scopedReader, candidate, ifNoneMatch)
 	if conditionFailed {
 		// 412/410: the stored validator is untrustworthy, so the retried
 		// body must emit in full rather than match the stored cursor.

@@ -42,12 +42,18 @@ download or parse, and a `412` or `410` falls back to a full read and
 emit. An unchanged claim re-emits the stored cursor, including the
 original `full_at`, so the 24-hour full reconcile still fires.
 
-A complete, warning-free full emit advances the cursor. Partial results
-and complete results carrying warnings emit `"cursor": {"hold": true}`.
-Retryable and terminal results never carry a cursor. With a valid host
-cursor present, `freshness.previousDigest` is not consulted; without one
-it behaves as before. Each claim logs one `scope_cursor` line on stderr
-with a closed `cursor_decision`.
+A complete, warning-free full emit advances the cursor. Partial results,
+complete results carrying warnings, and claims that observe no state emit
+an unconfirmed sentinel advance
+(`"cursor": {"cursor_value": "terraform-state-unconfirmed"}`, with `hold`
+omitted and `etag`, `serial`, `watermark_at`, and `metadata` cleared) so
+core Eshu clears prior validators and forces an unconditional full read on
+the next claim instead of short-circuiting against a stale clean cursor
+while the active generation is degraded. Retryable and terminal results
+never carry a cursor. With a valid host cursor present,
+`freshness.previousDigest` is not consulted; without one it behaves as
+before. Each claim logs one `scope_cursor` line on stderr with a closed
+`cursor_decision`.
 
 ## Dependencies
 

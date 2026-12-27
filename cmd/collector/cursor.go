@@ -17,9 +17,10 @@ import (
 
 // Closed reason tokens for backstop_forced diagnostics.
 const (
-	reasonGuardMismatch    = "guard_mismatch"
-	reasonBackstopAge      = "backstop_age"
-	reasonCursorIncomplete = "cursor_incomplete"
+	reasonGuardMismatch     = "guard_mismatch"
+	reasonBackstopAge       = "backstop_age"
+	reasonCursorIncomplete  = "cursor_incomplete"
+	reasonCursorUnconfirmed = "cursor_unconfirmed"
 )
 
 // cursorClaim is the per-claim host cursor state: what the host injected,
@@ -59,6 +60,8 @@ func newCursorClaim(state scopecursor.State, found bool, invalidReason string, c
 	}
 	claim.stored = &state
 	switch {
+	case state.CursorValue == collector.CursorUnconfirmedValue:
+		claim.forcedReason = reasonCursorUnconfirmed
 	case !scopecursor.GuardMatch(state, claim.configFP, collector.CursorDigestVersion):
 		claim.forcedReason = reasonGuardMismatch
 	case scopecursor.BackstopDue(state, now, collector.CursorFullReconcileMaxAge):

@@ -189,36 +189,6 @@ func TestResolveCursorUpdateAdvancesOnCleanComplete(t *testing.T) {
 	}
 }
 
-// TestResolveCursorUpdateHoldsOnDegradedOrPartial proves partial results and
-// complete results carrying warnings hold the cursor instead of advancing it.
-func TestResolveCursorUpdateHoldsOnDegradedOrPartial(t *testing.T) {
-	t.Parallel()
-
-	obs := &CursorObservation{Observed: true, Lineage: "l", Serial: "1", StateRef: "r"}
-	warning := sdk.Fact{Kind: FactKindStateWarning}
-	cases := map[string]sdk.Result{
-		"partial":               {State: sdk.ResultPartial, Statuses: []sdk.Status{{Class: sdk.StatusWarning, Partial: true}}},
-		"complete with warning": completeResult(warning),
-		"warning status":        {State: sdk.ResultComplete, Statuses: []sdk.Status{{Class: sdk.StatusComplete, WarningCount: 1}}},
-	}
-	for name, result := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			update, decision, _ := ResolveCursorUpdate(result, obs, cursorGuardForTest())
-			if update == nil || !update.Hold || decision != scopecursor.DecisionHeld {
-				t.Fatalf("update = %+v decision = %q, want an explicit hold", update, decision)
-			}
-		})
-	}
-	t.Run("nothing observed", func(t *testing.T) {
-		t.Parallel()
-		update, decision, _ := ResolveCursorUpdate(completeResult(), &CursorObservation{}, cursorGuardForTest())
-		if update == nil || !update.Hold || decision != scopecursor.DecisionHeld {
-			t.Fatalf("update = %+v decision = %q, want hold when no state was observed", update, decision)
-		}
-	})
-}
-
 // TestResolveCursorUpdateNeverCursorsRetryableOrTerminal proves failure
 // outcomes never carry a cursor.
 func TestResolveCursorUpdateNeverCursorsRetryableOrTerminal(t *testing.T) {
@@ -295,11 +265,12 @@ func TestResolveCursorUpdateBoundsOversizedTokens(t *testing.T) {
 		t.Fatalf("decision = %q update = %+v, want advanced with a hashed lineage", decision, update)
 	}
 
-	// A token that still fails wire validation degrades to a hold.
+	// A token that still fails wire validation degrades to the unconfirmed sentinel.
 	bad := &CursorObservation{Observed: true, Lineage: "l", Serial: strings.Repeat("9", 300), StateRef: "r"}
 	update, decision, reason := ResolveCursorUpdate(completeResult(), bad, cursorGuardForTest())
-	if update == nil || !update.Hold || decision != scopecursor.DecisionHeld || reason != "cursor_invalid" {
-		t.Fatalf("update = %+v decision = %q reason = %q, want a cursor_invalid hold", update, decision, reason)
+	assertUnconfirmedSentinel(t, update)
+	if decision != scopecursor.DecisionHeld || reason != "cursor_invalid" {
+		t.Fatalf("decision = %q reason = %q, want held/cursor_invalid", decision, reason)
 	}
 }
 

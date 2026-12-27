@@ -34,6 +34,14 @@ const (
 	CursorMetaLineage  = "lineage"
 	CursorMetaStateRef = "state_ref"
 
+	// CursorUnconfirmedValue is the sentinel cursor_value emitted on any
+	// committed partial or degraded result (and on cursor-build fallback).
+	// Advancing to this sentinel with empty etag, serial, watermark_at, and
+	// metadata clears any prior validators in core Eshu so the next claim
+	// performs an unconditional full read instead of short-circuiting against
+	// a stale clean cursor while the active generation is degraded.
+	CursorUnconfirmedValue = "terraform-state-unconfirmed"
+
 	// cursorHashedPrefix marks a token that replaced an oversized value.
 	cursorHashedPrefix = "sha256:"
 	// maxLineageTokenBytes keeps the lineage metadata value inside the wire bound.
@@ -209,36 +217,47 @@ type CursorGuard struct {
 
 // ResolveCursorUpdate maps a claim outcome to the cursor update to emit and
 // the closed decision to log. A nil update means emit no cursor object.
-// Retryable and terminal results never carry a cursor. An update that fails
-// wire validation degrades to an explicit hold so a successful collection
-// is never failed by cursor bookkeeping.
+// Retryable and terminal results never carry a cursor. Committed partial or
+// degraded results (and updates that fail wire validation) emit the
+// unconfirmed sentinel advance so core Eshu clears any prior ETag/serial
+// validators instead of stranding the next claim on a stale clean cursor.
 func ResolveCursorUpdate(result sdk.Result, obs *CursorObservation, guard CursorGuard) (*scopecursor.Update, scopecursor.Decision, string) {
 	switch result.State {
 	case sdk.ResultRetryable, sdk.ResultTerminal:
 		return nil, "", ""
 	case sdk.ResultPartial:
-		return scopecursor.Hold(), scopecursor.DecisionHeld, "partial"
+		return unconfirmedUpdate(), scopecursor.DecisionHeld, "partial"
 	case sdk.ResultUnchanged:
 		if obs == nil || !obs.MatchedPrior || guard.Stored == nil {
 			return nil, "", ""
 		}
-		return validatedOrHold(preservedUpdate(*guard.Stored), scopecursor.DecisionUnchanged, "")
+		if guard.Stored.CursorValue == CursorUnconfirmedValue {
+			return unconfirmedUpdate(), scopecursor.DecisionHeld, "cursor_unconfirmed"
+		}
+		return validatedOrUnconfirmed(preservedUpdate(*guard.Stored), scopecursor.DecisionUnchanged, "")
 	case sdk.ResultComplete:
 		if IsDegradedResult(result) {
-			return scopecursor.Hold(), scopecursor.DecisionHeld, "degraded"
+			return unconfirmedUpdate(), scopecursor.DecisionHeld, "degraded"
 		}
 		if obs == nil || !obs.Observed {
-			return scopecursor.Hold(), scopecursor.DecisionHeld, "no_state_observed"
+			return unconfirmedUpdate(), scopecursor.DecisionHeld, "no_state_observed"
 		}
-		return validatedOrHold(advancedUpdate(*obs, guard), scopecursor.DecisionAdvanced, "")
+		return validatedOrUnconfirmed(advancedUpdate(*obs, guard), scopecursor.DecisionAdvanced, "")
 	default:
 		return nil, "", ""
 	}
 }
 
-func validatedOrHold(update *scopecursor.Update, decision scopecursor.Decision, reason string) (*scopecursor.Update, scopecursor.Decision, string) {
+// unconfirmedUpdate returns an explicit unconfirmed sentinel advance
+// (hold=false, empty etag/serial/watermark_at/metadata) so core Eshu clears
+// prior validators on committed partial or degraded generations.
+func unconfirmedUpdate() *scopecursor.Update {
+	return &scopecursor.Update{CursorValue: CursorUnconfirmedValue}
+}
+
+func validatedOrUnconfirmed(update *scopecursor.Update, decision scopecursor.Decision, reason string) (*scopecursor.Update, scopecursor.Decision, string) {
 	if err := scopecursor.ValidateUpdate(update); err != nil {
-		return scopecursor.Hold(), scopecursor.DecisionHeld, "cursor_invalid"
+		return unconfirmedUpdate(), scopecursor.DecisionHeld, "cursor_invalid"
 	}
 	return update, decision, reason
 }
@@ -278,9 +297,12 @@ func advancedUpdate(obs CursorObservation, guard CursorGuard) *scopecursor.Updat
 }
 
 // PriorFromState returns the PriorCursor for a stored cursor whose guards
-// already matched, or nil when the stored cursor lacks the lineage, serial,
-// or state_ref needed to prove "unchanged".
+// already matched, or nil when the stored cursor is an unconfirmed sentinel or
+// lacks the lineage, serial, or state_ref needed to prove "unchanged".
 func PriorFromState(state scopecursor.State) *PriorCursor {
+	if state.CursorValue == CursorUnconfirmedValue {
+		return nil
+	}
 	prior := &PriorCursor{
 		Lineage:  state.Metadata[CursorMetaLineage],
 		Serial:   state.Serial,
