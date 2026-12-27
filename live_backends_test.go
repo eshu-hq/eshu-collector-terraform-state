@@ -185,10 +185,13 @@ func TestParseLiveConfigEnterpriseBackendsAliasesAndCredentialRejection(t *testi
 		t.Fatal("ResolveLiveCandidates(disallowed TFE hostname) = nil, want error")
 	}
 
-	// Verify credential keys anywhere in config fail closed.
+	// Verify credential keys anywhere in config fail closed (exact, hyphenated, and suffixed).
 	for _, credKey := range []string{
 		"token", "secret", "password", "access_key", "secret_access_key",
 		"client_secret", "sas_token", "account_key", "credentials", "connection_string",
+		"tfe_token", "api_token", "access_token", "client-secret", "private_key",
+		"aws_access_key", "aws_secret_key", "service_api_key", "storage_sas_key",
+		"db_password", "gcp_credentials", "azure_connection_string",
 	} {
 		t.Run("reject_"+credKey, func(t *testing.T) {
 			badCfg := map[string]any{
@@ -207,6 +210,19 @@ func TestParseLiveConfigEnterpriseBackendsAliasesAndCredentialRejection(t *testi
 				t.Fatalf("ParseLiveConfig with %q = nil, want fail-closed error", credKey)
 			}
 		})
+	}
+
+	// Verify legitimate non-credential config keys are NOT rejected.
+	legitCfg := map[string]any{
+		"key":                  "prod/app.tfstate",
+		"workspace_key_prefix": "env:/",
+		"storage_account_name": "azstateprod01",
+		"container_name":       "tfstate",
+		"target_scope_id":      "az-prod",
+		"credential_mode":      "local_workload_identity",
+	}
+	if err := rejectConfigCredentialKeys(legitCfg); err != nil {
+		t.Fatalf("rejectConfigCredentialKeys(legitimate keys) error = %v, want nil", err)
 	}
 }
 

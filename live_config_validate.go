@@ -14,20 +14,53 @@ var forbiddenConfigCredentialKeys = map[string]struct{}{
 	"secret":            {},
 	"password":          {},
 	"access_key":        {},
+	"secret_key":        {},
 	"secret_access_key": {},
+	"api_key":           {},
+	"private_key":       {},
 	"client_secret":     {},
 	"sas_token":         {},
+	"sas_key":           {},
 	"account_key":       {},
 	"credentials":       {},
 	"connection_string": {},
+}
+
+var forbiddenConfigCredentialSuffixes = []string{
+	"_token",
+	"_secret",
+	"_password",
+	"_access_key",
+	"_secret_key",
+	"_api_key",
+	"_private_key",
+	"_account_key",
+	"_sas_key",
+	"_credentials",
+	"_connection_string",
+}
+
+func isForbiddenConfigCredentialKey(key string) (string, bool) {
+	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
+	if normalized == "" {
+		return "", false
+	}
+	if _, forbidden := forbiddenConfigCredentialKeys[normalized]; forbidden {
+		return normalized, true
+	}
+	for _, suffix := range forbiddenConfigCredentialSuffixes {
+		if strings.HasSuffix(normalized, suffix) {
+			return normalized, true
+		}
+	}
+	return normalized, false
 }
 
 func rejectConfigCredentialKeys(value any) error {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, child := range typed {
-			normalized := strings.ToLower(strings.TrimSpace(key))
-			if _, forbidden := forbiddenConfigCredentialKeys[normalized]; forbidden {
+			if normalized, forbidden := isForbiddenConfigCredentialKey(key); forbidden {
 				return fmt.Errorf("config must not contain credential key %q", normalized)
 			}
 			if err := rejectConfigCredentialKeys(child); err != nil {

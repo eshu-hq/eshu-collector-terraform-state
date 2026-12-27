@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,6 +45,10 @@ func TestHTTPAzureRMReaderListReadAndCollectLive(t *testing.T) {
 		}
 		sawVersionHeader = r.Header.Get("x-ms-version")
 		if r.URL.Path == "/tfstateprod01/tfstate" && r.URL.Query().Get("comp") == "list" {
+			if got := r.URL.Query().Get("maxresults"); got != "1000" {
+				http.Error(w, "missing maxresults=1000: "+got, http.StatusBadRequest)
+				return
+			}
 			marker := r.URL.Query().Get("marker")
 			if marker == "" {
 				_, _ = w.Write([]byte(`<EnumerationResults><Blobs><Blob><Name>prod/lock.tflock</Name></Blob><Blob><Name>prod/old.tfstate.backup</Name></Blob><Blob><Name>prod/custom-blob</Name></Blob></Blobs><NextMarker>m2</NextMarker></EnumerationResults>`))
@@ -226,5 +231,79 @@ func TestHTTPAzureRMReaderCloudsErrorsAndRedirects(t *testing.T) {
 	}
 	if redirectHit {
 		t.Fatal("AzureRM reader followed 302 redirect")
+	}
+}
+
+func TestHTTPAzureRMReaderListPaginatesNearOneMiBCapWithMaxResults(t *testing.T) {
+	t.Parallel()
+
+	buildPage := func(pageIdx int, count int, nextMarker string) []byte {
+		var b strings.Builder
+		b.WriteString(`<?xml version="1.0" encoding="utf-8"?><EnumerationResults><Blobs>`)
+		pad := strings.Repeat("x", 700)
+		for i := 0; i < count; i++ {
+			_, _ = fmt.Fprintf(&b, "<Blob><Name>envs/p%d/b%04d.tfstate</Name><Properties><Metadata>%s</Metadata></Properties></Blob>", pageIdx, i, pad)
+		}
+		b.WriteString(`</Blobs>`)
+		if nextMarker != "" {
+			_, _ = fmt.Fprintf(&b, "<NextMarker>%s</NextMarker>", nextMarker)
+		}
+		b.WriteString(`</EnumerationResults>`)
+		return []byte(b.String())
+	}
+
+	page1 := buildPage(1, 1000, "page-2")
+	page2 := buildPage(2, 1000, "")
+	if int64(len(page1)) < 700<<10 || int64(len(page1)) >= maxListResponseBytes {
+		t.Fatalf("page1 size = %d bytes, want near 1 MiB cap", len(page1))
+	}
+	if int64(len(page1)+len(page2)) <= maxListResponseBytes {
+		t.Fatalf("combined pages = %d bytes, want > 1 MiB to prove pagination avoids cap", len(page1)+len(page2))
+	}
+
+	var maxResultsSeen []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		maxResultsSeen = append(maxResultsSeen, r.URL.Query().Get("maxresults"))
+		if r.URL.Query().Get("maxresults") != "1000" {
+			http.Error(w, "maxresults=1000 required", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Query().Get("marker") {
+		case "":
+			_, _ = w.Write(page1)
+		case "page-2":
+			_, _ = w.Write(page2)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	reader, err := NewHTTPAzureRMReader(func(key string) string {
+		if key == AzureBlobEndpointEnv {
+			return server.URL
+		}
+		return ""
+	}, server.Client())
+	if err != nil {
+		t.Fatalf("NewHTTPAzureRMReader() error = %v", err)
+	}
+	reader.Credential = &staticAzureCredential{token: "azure-page-token"}
+
+	cands, err := reader.ListCandidates(context.Background(), DiscoveryBackendFilter{
+		TargetScopeID:      "az-prod",
+		BackendKind:        BackendAzureRM,
+		StorageAccountName: "tfstateprod01",
+		ContainerName:      "tfstate",
+		Prefix:             "envs/",
+	})
+	if err != nil {
+		t.Fatalf("ListCandidates() error = %v", err)
+	}
+	if len(cands) != 2000 {
+		t.Fatalf("ListCandidates() len = %d, want 2000 across 2 pages", len(cands))
+	}
+	if len(maxResultsSeen) != 2 || maxResultsSeen[0] != "1000" || maxResultsSeen[1] != "1000" {
+		t.Fatalf("maxresults query values = %v, want [1000 1000]", maxResultsSeen)
 	}
 }

@@ -238,9 +238,23 @@ func TestCollectEmbeddedSchemasPreserveSafeAttrsAndRedactWriteOnlyAndSensitive(t
 		}
 	}
 
+	awsDBAttrs := byAddr["aws_db_instance.primary"].Payload["attributes"].(map[string]any)
+	if awsDBAttrs["engine"] != "postgres" {
+		t.Fatalf("aws_db_instance engine = %#v, want preserved allowlisted attr", awsDBAttrs["engine"])
+	}
+	if _, leaked := awsDBAttrs["password_wo"]; leaked {
+		t.Fatalf("aws_db_instance password_wo remained in attributes: %#v", awsDBAttrs)
+	}
+	if !hasRedaction(byAddr["aws_db_instance.primary"], "attributes.password_wo", ReasonKnownSensitiveKey) {
+		t.Fatalf("missing redaction for aws_db_instance password_wo: %+v", byAddr["aws_db_instance.primary"].Redactions)
+	}
+
 	ddAttrs := byAddr["datadog_synthetics_global_variable.api"].Payload["attributes"].(map[string]any)
-	if ddAttrs["description"] != "Synthetic monitor variable" {
-		t.Fatalf("datadog description = %#v, want preserved non-sensitive attr", ddAttrs["description"])
+	if ddAttrs["id"] != "dd-var-1" || ddAttrs["name"] != "API_VAR" {
+		t.Fatalf("datadog identity join keys = (%#v, %#v), want preserved", ddAttrs["id"], ddAttrs["name"])
+	}
+	if !IsRedactedValue(ddAttrs["description"]) {
+		t.Fatalf("datadog non-allowlisted description = %#v, want redacted marker in default embedded mode", ddAttrs["description"])
 	}
 	if _, leaked := ddAttrs["value_wo"]; leaked {
 		t.Fatalf("datadog value_wo remained in attributes: %#v", ddAttrs)
@@ -250,24 +264,33 @@ func TestCollectEmbeddedSchemasPreserveSafeAttrsAndRedactWriteOnlyAndSensitive(t
 	}
 
 	vaultAttrs := byAddr["vault_ad_secret_backend.ad"].Payload["attributes"].(map[string]any)
-	if vaultAttrs["backend"] != "ad" {
-		t.Fatalf("vault backend = %#v, want preserved", vaultAttrs["backend"])
+	if vaultAttrs["id"] != "ad" {
+		t.Fatalf("vault id = %#v, want preserved identity join key", vaultAttrs["id"])
+	}
+	if !IsRedactedValue(vaultAttrs["backend"]) {
+		t.Fatalf("vault non-allowlisted backend = %#v, want redacted marker in default embedded mode", vaultAttrs["backend"])
 	}
 	if _, leaked := vaultAttrs["bindpass"]; leaked {
 		t.Fatalf("vault bindpass remained in attributes: %#v", vaultAttrs)
 	}
 
 	sfAttrs := byAddr["snowflake_account.analytics"].Payload["attributes"].(map[string]any)
-	if sfAttrs["region"] != "AWS_US_EAST_1" {
-		t.Fatalf("snowflake region = %#v, want preserved", sfAttrs["region"])
+	if sfAttrs["id"] != "analytics" || sfAttrs["name"] != "ANALYTICS" {
+		t.Fatalf("snowflake identity join keys = (%#v, %#v), want preserved", sfAttrs["id"], sfAttrs["name"])
+	}
+	if !IsRedactedValue(sfAttrs["region"]) {
+		t.Fatalf("snowflake non-allowlisted region = %#v, want redacted marker in default embedded mode", sfAttrs["region"])
 	}
 	if _, leaked := sfAttrs["email"]; leaked {
 		t.Fatalf("snowflake email remained in attributes: %#v", sfAttrs)
 	}
 
 	oktaAttrs := byAddr["okta_ai_agent_provider.ai"].Payload["attributes"].(map[string]any)
-	if oktaAttrs["source_name"] != "prod-agent" {
-		t.Fatalf("okta source_name = %#v, want preserved non-sensitive attr", oktaAttrs["source_name"])
+	if oktaAttrs["id"] != "okta-ai-1" {
+		t.Fatalf("okta id = %#v, want preserved identity join key", oktaAttrs["id"])
+	}
+	if !IsRedactedValue(oktaAttrs["source_name"]) {
+		t.Fatalf("okta non-allowlisted source_name = %#v, want redacted marker in default embedded mode", oktaAttrs["source_name"])
 	}
 	if _, leaked := oktaAttrs["configuration"]; leaked {
 		t.Fatalf("okta configuration remained in attributes: %#v", oktaAttrs)

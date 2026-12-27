@@ -33,7 +33,7 @@ config:
   #   AzureRM:   Entra ID Workload Identity / Managed Identity;
   #              optional AZURE_ENVIRONMENT (public|usgovernment|china) and
   #              ESHU_TFSTATE_AZURE_BLOB_ENDPOINT
-  #   Remote:    ESHU_TFSTATE_TFE_TOKEN -> TFE_TOKEN -> TF_TOKEN_<HOST>;
+  #   Remote:    TF_TOKEN_<HOST> -> ESHU_TFSTATE_TFE_TOKEN -> TFE_TOKEN;
   #              optional ESHU_TFSTATE_TFE_ENDPOINT (never reads ~/.terraformrc)
   #
   # Provider schemas: embedded multi-major provider schemas load by default via

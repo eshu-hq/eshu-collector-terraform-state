@@ -9,12 +9,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"golang.org/x/oauth2"
 )
 
 func TestS3ListKeysSkipsTFLockAndBackupButKeepsCustomNames(t *testing.T) {
@@ -55,6 +58,128 @@ func TestS3ListKeysSkipsTFLockAndBackupButKeepsCustomNames(t *testing.T) {
 	}
 	if after := SkippedLockfileCount(); after < before+3 {
 		t.Fatalf("SkippedLockfileCount() delta = %d, want >= 3", after-before)
+	}
+}
+
+type captureSlogRecord struct {
+	level slog.Level
+	msg   string
+	attrs map[string]any
+}
+
+type captureSlogHandler struct {
+	mu      sync.Mutex
+	records []captureSlogRecord
+}
+
+func (h *captureSlogHandler) Enabled(_ context.Context, _ slog.Level) bool { return true }
+
+func (h *captureSlogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	attrs := map[string]any{}
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.Any()
+		return true
+	})
+	h.records = append(h.records, captureSlogRecord{level: r.Level, msg: r.Message, attrs: attrs})
+	return nil
+}
+
+func (h *captureSlogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
+func (h *captureSlogHandler) WithGroup(_ string) slog.Handler      { return h }
+
+func TestSkippedLockAndBackupKeysEmitStructuredDebugLogWithoutLeakingNames(t *testing.T) {
+	handler := &captureSlogHandler{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(handler))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>secret-s3-key.tflock</Key></Contents><Contents><Key>secret-s3-key.tfstate.backup</Key></Contents><Contents><Key>ok.tfstate</Key></Contents></ListBucketResult>`))
+	}))
+	defer s3Server.Close()
+	s3Reader := &HTTPS3Reader{
+		Getenv: func(k string) string {
+			if k == "AWS_ACCESS_KEY_ID" {
+				return "AKIAIOSFODNN7EXAMPLE"
+			}
+			if k == "AWS_SECRET_ACCESS_KEY" {
+				return "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+			}
+			return ""
+		},
+		HTTPClient: s3Server.Client(),
+		endpoint:   func(bucket, _ string) string { return s3Server.URL + "/" + bucket },
+	}
+	if _, err := s3Reader.ListKeys(context.Background(), "secret-s3-bucket", "us-east-1", "prod/"); err != nil {
+		t.Fatalf("s3 ListKeys() error = %v", err)
+	}
+
+	gcsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"name":"secret-gcs-key.tflock"},{"name":"ok.tfstate"}]}`))
+	}))
+	defer gcsServer.Close()
+	gcsReader, err := NewHTTPGCSReader(func(k string) string {
+		if k == GCSEndpointEnv {
+			return gcsServer.URL
+		}
+		return ""
+	}, gcsServer.Client())
+	if err != nil {
+		t.Fatalf("NewHTTPGCSReader() error = %v", err)
+	}
+	gcsReader.TokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"})
+	if _, err := gcsReader.ListCandidates(context.Background(), DiscoveryBackendFilter{BackendKind: BackendGCS, Bucket: "secret-gcs-bucket"}); err != nil {
+		t.Fatalf("gcs ListCandidates() error = %v", err)
+	}
+
+	azServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<EnumerationResults><Blobs><Blob><Name>secret-az-key.tfstate.backup</Name></Blob><Blob><Name>ok.tfstate</Name></Blob></Blobs></EnumerationResults>`))
+	}))
+	defer azServer.Close()
+	azReader, err := NewHTTPAzureRMReader(func(k string) string {
+		if k == AzureBlobEndpointEnv {
+			return azServer.URL
+		}
+		return ""
+	}, azServer.Client())
+	if err != nil {
+		t.Fatalf("NewHTTPAzureRMReader() error = %v", err)
+	}
+	azReader.Credential = &staticAzureCredential{token: "tok"}
+	if _, err := azReader.ListCandidates(context.Background(), DiscoveryBackendFilter{
+		BackendKind:        BackendAzureRM,
+		StorageAccountName: "secretazacct01",
+		ContainerName:      "secretazcontainer",
+	}); err != nil {
+		t.Fatalf("azurerm ListCandidates() error = %v", err)
+	}
+
+	gotCounts := map[string]int64{}
+	for _, rec := range handler.records {
+		if rec.level != slog.LevelDebug {
+			continue
+		}
+		raw, _ := json.Marshal(rec.attrs)
+		line := rec.msg + " " + string(raw)
+		for _, forbidden := range []string{
+			"secret-s3-bucket", "secret-s3-key",
+			"secret-gcs-bucket", "secret-gcs-key",
+			"secretazacct01", "secretazcontainer", "secret-az-key",
+		} {
+			if strings.Contains(line, forbidden) {
+				t.Fatalf("debug log leaked sensitive name %q: %s", forbidden, line)
+			}
+		}
+		if bk, ok := rec.attrs["backend_kind"].(string); ok {
+			if cnt, ok := rec.attrs["skipped_count"].(int64); ok {
+				gotCounts[bk] += cnt
+			}
+		}
+	}
+	if gotCounts["s3"] != 2 || gotCounts["gcs"] != 1 || gotCounts["azurerm"] != 1 {
+		t.Fatalf("debug skipped counts = %v, want map[s3:2 gcs:1 azurerm:1]", gotCounts)
 	}
 }
 

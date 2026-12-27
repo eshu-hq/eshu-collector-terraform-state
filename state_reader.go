@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -49,22 +50,37 @@ func SkippedLockfileCount() int64 {
 	return skippedLockfilesTotal.Load()
 }
 
-// isSkippedStateObjectKey reports whether a discovered remote object key must
-// be excluded from state collection: blank keys, directory markers (trailing
-// "/"), OpenTofu/Terraform lockfiles (*.tflock), and backup files
-// (*.tfstate.backup). Custom state object names without a .tfstate suffix are
-// explicitly preserved.
-func isSkippedStateObjectKey(key string) bool {
+// classifySkippedStateObjectKey reports whether a discovered remote object key
+// must be excluded from state collection: blank keys, directory markers
+// (trailing "/"), OpenTofu/Terraform lockfiles (*.tflock), and backup files
+// (*.tfstate.backup). lockOrBackup is true specifically for .tflock and
+// .tfstate.backup skips. Custom state object names without a .tfstate suffix
+// are explicitly preserved.
+func classifySkippedStateObjectKey(key string) (skip bool, lockOrBackup bool) {
 	trimmed := strings.TrimSpace(key)
 	if trimmed == "" || strings.HasSuffix(trimmed, "/") {
-		return true
+		return true, false
 	}
 	lower := strings.ToLower(trimmed)
 	if strings.HasSuffix(lower, ".tflock") || strings.HasSuffix(lower, ".tfstate.backup") {
 		skippedLockfilesTotal.Add(1)
-		return true
+		return true, true
 	}
-	return false
+	return false, false
+}
+
+// logSkippedStateObjects emits a structured debug log when .tflock or
+// .tfstate.backup keys are skipped during a backend listing, recording only
+// backend_kind and skipped_count (never bucket, container, or object names).
+func logSkippedStateObjects(backend BackendKind, skippedCount int) {
+	if skippedCount <= 0 {
+		return
+	}
+	slog.Default().Debug(
+		"skipped terraform state lock or backup objects during listing",
+		"backend_kind", string(backend),
+		"skipped_count", skippedCount,
+	)
 }
 
 // noRedirectClient returns an HTTP client that never automatically follows 3xx
@@ -341,8 +357,15 @@ func (a sourceReaderAsStateReader) ListCandidates(ctx context.Context, filter Di
 		return nil, err
 	}
 	out := make([]DiscoveryCandidate, 0, len(keys))
+	skippedLockOrBackup := 0
+	defer func() {
+		logSkippedStateObjects(BackendS3, skippedLockOrBackup)
+	}()
 	for _, key := range keys {
-		if isSkippedStateObjectKey(key) {
+		if skip, lockOrBackup := classifySkippedStateObjectKey(key); skip {
+			if lockOrBackup {
+				skippedLockOrBackup++
+			}
 			continue
 		}
 		out = append(out, DiscoveryCandidate{

@@ -14,8 +14,14 @@ var hardSensitiveStateAttributes = map[string]map[string]struct{}{
 		"input_path":        {},
 		"input_transformer": {},
 	},
+	"aws_codebuild_project": {
+		"environment": {},
+	},
 	"aws_ecs_task_definition": {
 		"container_definitions": {},
+	},
+	"aws_elastic_beanstalk_environment": {
+		"setting": {},
 	},
 	"aws_iam_policy": {
 		"policy": {},
@@ -23,14 +29,33 @@ var hardSensitiveStateAttributes = map[string]map[string]struct{}{
 	"aws_lambda_function": {
 		"environment": {},
 	},
+	"aws_launch_configuration": {
+		"user_data": {},
+	},
 	"aws_launch_template": {
 		"user_data": {},
+	},
+	"aws_sfn_state_machine": {
+		"definition": {},
 	},
 	"aws_sns_topic_subscription": {
 		"endpoint": {},
 	},
 	"aws_ssm_parameter": {
 		"value": {},
+	},
+	"azurerm_linux_virtual_machine": {
+		"user_data": {},
+	},
+	"google_compute_instance": {
+		"metadata":                {},
+		"metadata_startup_script": {},
+	},
+	"helm_release": {
+		"values": {},
+	},
+	"kubernetes_config_map": {
+		"data": {},
 	},
 	"pagerduty_service_integration": {
 		"integration_key": {},

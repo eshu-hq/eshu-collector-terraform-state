@@ -32,11 +32,12 @@ Avoid User API Tokens and Organization Owner tokens.
 Tokens are read strictly from process environment variables in this
 precedence order and never from `~/.terraformrc` or config files:
 
-1. `ESHU_TFSTATE_TFE_TOKEN`
-2. `TFE_TOKEN`
-3. `TF_TOKEN_<HOST>` where dots become `_` and hyphens become `__`
+1. `TF_TOKEN_<HOST>` where dots become `_` and hyphens become `__`
    (for example `TF_TOKEN_app_terraform_io` or
-   `TF_TOKEN_tfe_my__corp_example`)
+   `TF_TOKEN_tfe_my__corp_example`) — checked first so multi-host setups
+   never send a global token to a host with its own token
+2. `ESHU_TFSTATE_TFE_TOKEN`
+3. `TFE_TOKEN`
 
 Pin allowed TFE hostnames on each target scope with
 `target_scopes[].allowed_hostnames` (default hostname when omitted is

@@ -92,22 +92,25 @@ func (reader *HTTPGCSReader) ListCandidates(ctx context.Context, filter Discover
 	}
 	base := reader.endpointBase()
 	candidates := []DiscoveryCandidate{}
+	skippedLockOrBackup := 0
+	defer func() {
+		logSkippedStateObjects(BackendGCS, skippedLockOrBackup)
+	}()
 	pageToken := ""
 	for page := 0; ; page++ {
 		if page >= maxListPages {
 			return nil, fmt.Errorf("gcs listing exceeds the page bound")
 		}
 		query := url.Values{}
+		query.Set("fields", "items(name),nextPageToken")
+		query.Set("maxResults", "1000")
 		if prefix != "" {
 			query.Set("prefix", prefix)
 		}
 		if pageToken != "" {
 			query.Set("pageToken", pageToken)
 		}
-		reqURL := strings.TrimRight(base.String(), "/") + "/storage/v1/b/" + url.PathEscape(bucket) + "/o"
-		if encoded := query.Encode(); encoded != "" {
-			reqURL += "?" + encoded
-		}
+		reqURL := strings.TrimRight(base.String(), "/") + "/storage/v1/b/" + url.PathEscape(bucket) + "/o?" + query.Encode()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err != nil {
 			return nil, redactSensitiveStrings(fmt.Errorf("build gcs list request: %w", err), bucket, prefix, token)
@@ -138,7 +141,10 @@ func (reader *HTTPGCSReader) ListCandidates(ctx context.Context, filter Discover
 		}
 		for _, item := range listing.Items {
 			name := strings.TrimLeft(strings.TrimSpace(item.Name), "/")
-			if isSkippedStateObjectKey(name) {
+			if skip, lockOrBackup := classifySkippedStateObjectKey(name); skip {
+				if lockOrBackup {
+					skippedLockOrBackup++
+				}
 				continue
 			}
 			candidates = append(candidates, DiscoveryCandidate{

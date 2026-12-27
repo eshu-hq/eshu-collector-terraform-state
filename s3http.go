@@ -214,6 +214,10 @@ func (reader *HTTPS3Reader) listKeysWithScope(ctx context.Context, bucket, regio
 		return nil, err
 	}
 	keys := []string{}
+	skippedLockOrBackup := 0
+	defer func() {
+		logSkippedStateObjects(BackendS3, skippedLockOrBackup)
+	}()
 	continuation := ""
 	for pages := 0; ; pages++ {
 		if pages >= 10 {
@@ -265,7 +269,10 @@ func (reader *HTTPS3Reader) listKeysWithScope(ctx context.Context, bucket, regio
 		}
 		for _, content := range listing.Contents {
 			key := strings.TrimSpace(content.Key)
-			if isSkippedStateObjectKey(key) {
+			if skip, lockOrBackup := classifySkippedStateObjectKey(key); skip {
+				if lockOrBackup {
+					skippedLockOrBackup++
+				}
 				continue
 			}
 			keys = append(keys, key)

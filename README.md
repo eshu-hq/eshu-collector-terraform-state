@@ -76,8 +76,8 @@ strictly read-only access for each backend you enable:
   Entra ID Workload Identity / Managed Identity. See
   [AzureRM read-only RBAC policy](docs/reference/azurerm-readonly-rbac-policy.md).
 - **HCP Terraform / TFE (`remote`/`cloud`)**: Read-only state Team API
-  Token via environment variables (`ESHU_TFSTATE_TFE_TOKEN`,
-  `TFE_TOKEN`, or `TF_TOKEN_<HOST>`). See
+  Token via environment variables (`TF_TOKEN_<HOST>`,
+  `ESHU_TFSTATE_TFE_TOKEN`, or `TFE_TOKEN`). See
   [HCP Terraform / TFE read-only token policy](docs/reference/tfe-readonly-token-policy.md).
 
 ## Environment variables
@@ -100,9 +100,9 @@ if blank), not the environment.
 | `ESHU_TFSTATE_GCS_ENDPOINT` | No | `https://storage.googleapis.com` | Trusted GCS JSON API v1 base URL override |
 | `AZURE_ENVIRONMENT` | No | `public` (`core.windows.net`) | Azure cloud selector (`public`, `usgovernment`, `china`) |
 | `ESHU_TFSTATE_AZURE_BLOB_ENDPOINT` | No | `https://{account}.blob.{suffix}` | Trusted Azure Blob REST base URL override |
-| `ESHU_TFSTATE_TFE_TOKEN` | For `remote`/`cloud` | Unset | Read-only HCP Terraform / TFE API token (highest precedence) |
-| `TFE_TOKEN` | For `remote`/`cloud` | Unset | Read-only HCP Terraform / TFE API token fallback |
-| `TF_TOKEN_<HOST>` | For `remote`/`cloud` | Unset | Per-host TFE API token fallback (dots -> `_`, hyphens -> `__`) |
+| `TF_TOKEN_<HOST>` | For `remote`/`cloud` | Unset | Per-host TFE API token (highest precedence; dots -> `_`, hyphens -> `__`) |
+| `ESHU_TFSTATE_TFE_TOKEN` | For `remote`/`cloud` | Unset | Global read-only HCP Terraform / TFE API token fallback |
+| `TFE_TOKEN` | For `remote`/`cloud` | Unset | Global read-only HCP Terraform / TFE API token fallback |
 | `ESHU_TFSTATE_TFE_ENDPOINT` | No | `https://<hostname>` | Trusted HCP Terraform / TFE API base URL override |
 | `ESHU_TERRAFORM_SCHEMA_DIR` | No | Embedded multi-major provider schemas | Directory of `terraform providers schema -json` bundles; a set-but-bad directory fails closed |
 | `ESHU_TFSTATE_REDACTION_KEY` | Recommended in production | Ephemeral per-process CSPRNG key | Secret HMAC key for stable cross-restart redaction markers |

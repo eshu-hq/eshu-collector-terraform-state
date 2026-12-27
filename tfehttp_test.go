@@ -35,35 +35,30 @@ func TestResolveTFETokenPrecedenceAndNeverReadsTerraformRC(t *testing.T) {
 		t.Fatal("resolveTFEToken(no env, .terraformrc present) = nil, want error")
 	}
 
-	// Host-specific TF_TOKEN_<HOST> (dots -> _, hyphens -> __).
+	// Host-specific TF_TOKEN_<HOST> (dots -> _, hyphens -> __) takes highest
+	// precedence BEFORE global ESHU_TFSTATE_TFE_TOKEN / TFE_TOKEN so multi-host
+	// setups never send a global token to a host with its own token.
 	got, err := resolveTFEToken("tfe.my-corp.example", func(k string) string {
-		if k == "TF_TOKEN_tfe_my__corp_example" {
-			return "host-token-1"
-		}
-		return ""
-	})
-	if err != nil || got != "host-token-1" {
-		t.Fatalf("resolveTFEToken(TF_TOKEN_*) = (%q, %v), want host-token-1", got, err)
-	}
-
-	// TFE_TOKEN overrides TF_TOKEN_<HOST>.
-	got, err = resolveTFEToken("tfe.my-corp.example", func(k string) string {
 		switch k {
-		case "TFE_TOKEN":
-			return "tfe-token-2"
 		case "TF_TOKEN_tfe_my__corp_example":
 			return "host-token-1"
+		case "ESHU_TFSTATE_TFE_TOKEN":
+			return "eshu-token-3"
+		case "TFE_TOKEN":
+			return "tfe-token-2"
 		default:
 			return ""
 		}
 	})
-	if err != nil || got != "tfe-token-2" {
-		t.Fatalf("resolveTFEToken(TFE_TOKEN) = (%q, %v), want tfe-token-2", got, err)
+	if err != nil || got != "host-token-1" {
+		t.Fatalf("resolveTFEToken(TF_TOKEN_* with globals) = (%q, %v), want host-token-1", got, err)
 	}
 
-	// ESHU_TFSTATE_TFE_TOKEN overrides TFE_TOKEN.
-	got, err = resolveTFEToken("tfe.my-corp.example", func(k string) string {
+	// Another host without its own TF_TOKEN_<HOST> falls back to ESHU_TFSTATE_TFE_TOKEN.
+	got, err = resolveTFEToken("app.terraform.io", func(k string) string {
 		switch k {
+		case "TF_TOKEN_tfe_my__corp_example":
+			return "host-token-1"
 		case "ESHU_TFSTATE_TFE_TOKEN":
 			return "eshu-token-3"
 		case "TFE_TOKEN":
@@ -73,7 +68,18 @@ func TestResolveTFETokenPrecedenceAndNeverReadsTerraformRC(t *testing.T) {
 		}
 	})
 	if err != nil || got != "eshu-token-3" {
-		t.Fatalf("resolveTFEToken(ESHU_TFSTATE_TFE_TOKEN) = (%q, %v), want eshu-token-3", got, err)
+		t.Fatalf("resolveTFEToken(other host fallback to ESHU_TFSTATE_TFE_TOKEN) = (%q, %v), want eshu-token-3", got, err)
+	}
+
+	// Without TF_TOKEN_<HOST> or ESHU_TFSTATE_TFE_TOKEN, falls back to TFE_TOKEN.
+	got, err = resolveTFEToken("app.terraform.io", func(k string) string {
+		if k == "TFE_TOKEN" {
+			return "tfe-token-2"
+		}
+		return ""
+	})
+	if err != nil || got != "tfe-token-2" {
+		t.Fatalf("resolveTFEToken(TFE_TOKEN fallback) = (%q, %v), want tfe-token-2", got, err)
 	}
 }
 

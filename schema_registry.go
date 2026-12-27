@@ -158,8 +158,13 @@ func (r *registrySchemaResolver) HasAllowedPaths(resourceType string) bool {
 		if _, ok := r.resolveEntity("", 0, resourceType, false); ok {
 			return false
 		}
+		return r.allowlist.HasAllowedPaths(resourceType)
 	}
-	return r.allowlist.HasAllowedPaths(resourceType)
+	// Default embedded mode keeps state attribute emission strictly
+	// drift-allowlist-gated across every resource type while HasResourceType,
+	// HasAttribute, CoveredResourceTypes, and IsSensitiveAttribute still
+	// consult the real embedded terraformschema registry.
+	return true
 }
 
 func (r *registrySchemaResolver) IsAllowedLeafPath(resourceType string, dotPath string) bool {

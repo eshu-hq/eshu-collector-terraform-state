@@ -35,6 +35,14 @@ func TestHTTPGCSReaderListReadAndCollectLive(t *testing.T) {
 		}
 		switch {
 		case r.URL.Path == "/storage/v1/b/tf-state-bkt/o":
+			if got := r.URL.Query().Get("fields"); got != "items(name),nextPageToken" {
+				http.Error(w, "unexpected fields="+got, http.StatusBadRequest)
+				return
+			}
+			if got := r.URL.Query().Get("maxResults"); got != "1000" {
+				http.Error(w, "unexpected maxResults="+got, http.StatusBadRequest)
+				return
+			}
 			pageToken := r.URL.Query().Get("pageToken")
 			if pageToken == "" {
 				_, _ = w.Write([]byte(`{"items":[{"name":"envs/prod/"},{"name":"envs/prod/default.tflock"},{"name":"envs/prod/default.tfstate.backup"},{"name":"envs/prod/custom-state"}],"nextPageToken":"p2"}`))

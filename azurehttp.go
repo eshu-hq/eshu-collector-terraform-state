@@ -123,6 +123,10 @@ func (reader *HTTPAzureRMReader) ListCandidates(ctx context.Context, filter Disc
 	}
 	base := reader.accountBaseURL(account)
 	candidates := []DiscoveryCandidate{}
+	skippedLockOrBackup := 0
+	defer func() {
+		logSkippedStateObjects(BackendAzureRM, skippedLockOrBackup)
+	}()
 	marker := ""
 	for page := 0; ; page++ {
 		if page >= maxListPages {
@@ -131,6 +135,7 @@ func (reader *HTTPAzureRMReader) ListCandidates(ctx context.Context, filter Disc
 		query := url.Values{}
 		query.Set("restype", "container")
 		query.Set("comp", "list")
+		query.Set("maxresults", "1000")
 		if prefix != "" {
 			query.Set("prefix", prefix)
 		}
@@ -167,7 +172,10 @@ func (reader *HTTPAzureRMReader) ListCandidates(ctx context.Context, filter Disc
 		}
 		for _, blob := range listing.Blobs {
 			name := strings.TrimLeft(strings.TrimSpace(blob.Name), "/")
-			if isSkippedStateObjectKey(name) {
+			if skip, lockOrBackup := classifySkippedStateObjectKey(name); skip {
+				if lockOrBackup {
+					skippedLockOrBackup++
+				}
 				continue
 			}
 			candidates = append(candidates, DiscoveryCandidate{

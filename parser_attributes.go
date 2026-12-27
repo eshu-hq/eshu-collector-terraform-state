@@ -116,9 +116,17 @@ func (p *stateParser) compositeCaptureDecision(providerSource string, resourceTy
 			RuleSetVersion: p.options.RedactionRules.Version(),
 		}
 	}
+	trust := p.schemaTrustForProvider(providerSource, resourceType, key)
+	if trust == SchemaKnown {
+		if filter, ok := p.options.SchemaResolver.(SchemaAttributePathFilter); ok && filter.HasAllowedPaths(resourceType) {
+			if !filter.IsAllowedLeafPath(resourceType, key) && !filter.IsAllowedPathPrefix(resourceType, key) {
+				trust = SchemaUnknown
+			}
+		}
+	}
 	return p.options.RedactionRules.Classify(
 		compositeAttributeSource(key),
-		p.schemaTrustForProvider(providerSource, resourceType, key),
+		trust,
 		FieldComposite,
 	)
 }

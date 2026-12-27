@@ -30,7 +30,7 @@ target-scope allow-list before it is read.
 | `ESHU_TFSTATE_GCS_ENDPOINT` (env) | No | `https://storage.googleapis.com` | Trusted GCS JSON API v1 base URL override |
 | `AZURE_ENVIRONMENT` (env) | No | `public` (`core.windows.net`) | Azure cloud selector: `public`, `usgovernment`, or `china` |
 | `ESHU_TFSTATE_AZURE_BLOB_ENDPOINT` (env) | No | `https://{account}.blob.{suffix}` | Trusted Azure Blob REST base URL override |
-| `ESHU_TFSTATE_TFE_TOKEN` / `TFE_TOKEN` / `TF_TOKEN_<HOST>` (env) | For `remote`/`cloud` | Unset | Read-only HCP Terraform / TFE Bearer API token (precedence order; never reads `~/.terraformrc`) |
+| `TF_TOKEN_<HOST>` / `ESHU_TFSTATE_TFE_TOKEN` / `TFE_TOKEN` (env) | For `remote`/`cloud` | Unset | Read-only HCP Terraform / TFE Bearer API token (per-host first, then global fallbacks; never reads `~/.terraformrc`) |
 | `ESHU_TFSTATE_TFE_ENDPOINT` (env) | No | `https://<hostname>` | Trusted HCP Terraform / TFE API base URL override |
 | `COLLECTOR_IMAGE_REF` (env, seed only) | For `collector seed` without `--image-ref` | Unset | Digest-pinned image reference stamped into the seeded manifest |
 | `ESHU_TERRAFORM_SCHEMA_DIR` (env) | No | Embedded multi-major provider schemas (`terraformschema.Default()`) | Directory of `.json` / `.json.gz` `terraform providers schema -json` bundles; a set-but-bad directory fails closed |
@@ -49,11 +49,13 @@ go run ./cmd/collector --input ./testdata/complete.json
 
 ## Credential-free locators and safety
 
-`ParseLiveConfig` fails closed if any credential key (`token`, `secret`,
-`password`, `access_key`, `secret_access_key`, `client_secret`,
-`sas_token`, `account_key`, `credentials`, `connection_string`) appears
-anywhere in config. Canonical credential-free locator formats match
-Eshu core:
+`ParseLiveConfig` fails closed if any credential key (exact names such
+as `token`, `secret`, `password`, `credentials`, `connection_string`,
+or normalized suffix matches ending in `_token`, `_secret`, `_password`,
+`_access_key`, `_secret_key`, `_api_key`, `_private_key`,
+`_account_key`, `_sas_key`, `_credentials`, or `_connection_string`)
+appears anywhere in config. Canonical credential-free locator formats
+match Eshu core:
 
 - `s3`: `s3://<bucket>/<key>`
 - `gcs`: `gs://<bucket>/<object>`
@@ -82,11 +84,14 @@ By default, the collector loads the real embedded multi-major provider
 schema catalog from `github.com/eshu-hq/eshu-sdk/terraformschema`
 (including AWS v5/v6, Google/Google-Beta, AzureRM, Vault, Snowflake,
 Datadog, Okta, and more) merged with the built-in drift allowlist and
-hard-sensitive attribute table. Attributes marked `sensitive` or
-`write_only` (including `_wo` paths) fail closed across all bundled
-majors. Setting `ESHU_TERRAFORM_SCHEMA_DIR` loads operator-supplied
-`.json` / `.json.gz` schema bundles via `terraformschema.LoadFromDir`
-and fails closed on missing, empty, unreadable, or corrupt directories.
+hard-sensitive attribute table. State attribute emission stays strictly
+drift-allowlist-gated in default embedded mode (while schema coverage
+and sensitivity checks consult the bundled catalog), and attributes
+marked `sensitive` or `write_only` (including `_wo` paths) fail closed
+across all bundled majors. Setting `ESHU_TERRAFORM_SCHEMA_DIR` loads
+operator-supplied `.json` / `.json.gz` schema bundles via
+`terraformschema.LoadFromDir` and fails closed on missing, empty,
+unreadable, or corrupt directories.
 
 Set `ESHU_TFSTATE_REDACTION_KEY` from a Secret in production so
 redaction HMAC markers stay stable across restarts. When unset, the
