@@ -362,3 +362,52 @@ func TestHTTPTFEReaderRedirectSafetyAndErrorRedaction(t *testing.T) {
 		t.Fatalf("apiBaseURL(\"\") = (%v, %v), want https://app.terraform.io", u, err)
 	}
 }
+
+func TestHTTPTFEReaderRedactsPresignedDownloadURLOnFetchError(t *testing.T) {
+	t.Parallel()
+
+	closedDownload := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closedDownload.URL
+	closedDownload.Close()
+
+	const presignedSig = "presigned-secret-sig-999"
+	presignedDownload := closedURL + "/state.json?X-Amz-Signature=" + presignedSig
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/organizations/acme-org/workspaces/prod-ws":
+			_, _ = w.Write([]byte(`{"data":{"id":"ws-1"}}`))
+		case "/api/v2/workspaces/ws-1/current-state-version":
+			_, _ = w.Write([]byte(`{"data":{"id":"sv-1","attributes":{"hosted-state-download-url":"` + presignedDownload + `"}}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+
+	reader, err := NewHTTPTFEReader(func(k string) string {
+		switch k {
+		case TFEEndpointEnv:
+			return api.URL
+		case "TFE_TOKEN":
+			return "tok-super-secret-777"
+		default:
+			return ""
+		}
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewHTTPTFEReader() error = %v", err)
+	}
+
+	_, err = reader.ReadState(context.Background(), DiscoveryCandidate{
+		State: StateKey{BackendKind: BackendRemote, Locator: "tfe://app.terraform.io/acme-org/prod-ws"},
+	})
+	if err == nil {
+		t.Fatal("ReadState(closed download server) error = nil, want transport error")
+	}
+	for _, secret := range []string{presignedSig, presignedDownload, "acme-org", "prod-ws", "tok-super-secret-777"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("download error leaked %q: %v", secret, err)
+		}
+	}
+}

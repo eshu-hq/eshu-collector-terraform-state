@@ -294,9 +294,13 @@ func (reader *HTTPTFEReader) fetchDownloadOnce(
 	sendAuth bool,
 	hostname, org, workspace string,
 ) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), nil)
+	rawTarget := targetURL.String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawTarget, nil)
 	if err != nil {
-		return nil, redactSensitiveStrings(fmt.Errorf("build tfe download request: %w", err), hostname, org, workspace, token)
+		return nil, redactSensitiveStrings(
+			fmt.Errorf("build tfe download request: %w", err),
+			rawTarget, targetURL.RawQuery, hostname, org, workspace, token,
+		)
 	}
 	if sendAuth && token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -306,7 +310,10 @@ func (reader *HTTPTFEReader) fetchDownloadOnce(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, redactSensitiveStrings(fmt.Errorf("tfe download request failed: %w", err), hostname, org, workspace, token)
+		return nil, redactSensitiveStrings(
+			fmt.Errorf("tfe download request failed: %w", err),
+			rawTarget, targetURL.RawQuery, hostname, org, workspace, token,
+		)
 	}
 	return resp, nil
 }
