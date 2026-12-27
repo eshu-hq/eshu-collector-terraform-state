@@ -4,7 +4,7 @@ metadata:
   id: dev.eshu.collector.terraform-state
   name: Terraform State collector
   publisher: eshu-hq
-  version: 0.1.0
+  version: 0.2.0
 spec:
   compatibleCore: ">=0.0.5 <0.2.0"
   componentType: collector
