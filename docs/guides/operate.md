@@ -56,7 +56,7 @@ with a closed `cursor_decision`.
 | `github.com/eshu-hq/eshu-sdk/collector` | `v0.3.0` | `go.mod` |
 | `github.com/eshu-hq/eshu-sdk/factschema` | `v0.2.0` | `go.mod` |
 | Host protocol | `collector-sdk/v1alpha1`, `process` adapter | [manifest.yaml](../../manifest.yaml) |
-| Eshu core compatibility | `>=0.0.5 <0.2.0` | [manifest.yaml](../../manifest.yaml) |
+| Eshu core compatibility | `>=0.1.1 <0.2.0` | [manifest.yaml](../../manifest.yaml) |
 | Producer identity | `dev.eshu.collector.terraform-state`, version `0.3.0` | [manifest.yaml](../../manifest.yaml) |
 
 There are no `replace` directives; a clean clone resolves both SDK
