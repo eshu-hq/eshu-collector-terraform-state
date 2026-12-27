@@ -4,9 +4,12 @@ metadata:
   id: dev.eshu.collector.terraform-state
   name: Terraform State collector
   publisher: eshu-hq
-  version: 0.2.0
+  version: 0.3.0
 spec:
-  compatibleCore: ">=0.0.5 <0.2.0"
+  # Floor requires Eshu core >=0.1.1 (first tagged core carrying #13386
+  # additive top-level "cursor" decode on PagedRunner; v0.1.0 fails closed
+  # on unknown top-level "cursor").
+  compatibleCore: ">=0.1.1 <0.2.0"
   componentType: collector
   collectorKinds:
     - terraform_state

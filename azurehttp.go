@@ -218,6 +218,10 @@ func (reader *HTTPAzureRMReader) ReadState(ctx context.Context, candidate Discov
 		return StateObject{}, redactSensitiveStrings(fmt.Errorf("build azurerm read request: %w", err), account, container, key, token)
 	}
 	setAzureHeaders(req, token)
+	conditional := ConditionalETagHeader(candidate.IfNoneMatch)
+	if conditional != "" {
+		req.Header.Set("If-None-Match", conditional)
+	}
 	resp, err := reader.client().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -226,6 +230,11 @@ func (reader *HTTPAzureRMReader) ReadState(ctx context.Context, candidate Discov
 		return StateObject{}, redactSensitiveStrings(fmt.Errorf("azurerm read request failed: %w", err), account, container, key, token)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if conditional != "" {
+		if cond, handled, condErr := conditionalOutcome(resp.StatusCode, candidate.IfNoneMatch); handled {
+			return cond, condErr
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return StateObject{}, classifyAzureStatusError(resp.StatusCode, account, container, key, token)
 	}

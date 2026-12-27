@@ -37,10 +37,20 @@ var (
 // maxLiveStateBytes caps one fetched state document to match maxStateBytes.
 const maxLiveStateBytes int64 = 32 << 20
 
-// StateObject is one fetched state document plus its S3 ETag.
+// StateObject is one fetched state document plus its S3 ETag. NotModified is
+// true when a conditional read matched: Body is empty and ETag echoes the
+// stored value.
 type StateObject struct {
-	Body []byte
-	ETag string
+	Body        []byte
+	ETag        string
+	NotModified bool
+}
+
+// ConditionalSourceReader is an optional SourceReader extension that sends
+// If-None-Match with the read. Readers that do not implement it are always
+// read in full.
+type ConditionalSourceReader interface {
+	GetObjectIfNoneMatch(ctx context.Context, bucket, key, region, etag string) (StateObject, error)
 }
 
 // SourceReader opens exact S3 state objects and lists bucket prefixes. The
@@ -140,10 +150,17 @@ func encodeV4Query(query url.Values) string {
 // server-side failures map to ErrStateTransient; anything else (including
 // auth) fails closed with bucket and key redacted out of the message.
 func (reader *HTTPS3Reader) GetObject(ctx context.Context, bucket, key, region string) (StateObject, error) {
-	return reader.getObjectWithScope(ctx, bucket, key, region, "", "")
+	return reader.getObjectWithScope(ctx, bucket, key, region, "", "", "")
 }
 
-func (reader *HTTPS3Reader) getObjectWithScope(ctx context.Context, bucket, key, region, roleARN, externalID string) (StateObject, error) {
+// GetObjectIfNoneMatch reads one exact S3 object with If-None-Match set to the
+// stored ETag. A match returns NotModified with no body; 412 returns
+// ErrStateConditionFailed so the caller can retry in full.
+func (reader *HTTPS3Reader) GetObjectIfNoneMatch(ctx context.Context, bucket, key, region, etag string) (StateObject, error) {
+	return reader.getObjectWithScope(ctx, bucket, key, region, "", "", etag)
+}
+
+func (reader *HTTPS3Reader) getObjectWithScope(ctx context.Context, bucket, key, region, roleARN, externalID, ifNoneMatch string) (StateObject, error) {
 	bucket = strings.TrimSpace(bucket)
 	key = strings.Trim(strings.TrimSpace(key), "/")
 	region = strings.ToLower(strings.TrimSpace(region))
@@ -158,6 +175,10 @@ func (reader *HTTPS3Reader) getObjectWithScope(ctx context.Context, bucket, key,
 	if err != nil {
 		return StateObject{}, redactS3Locator(fmt.Errorf("build s3 request: %w", err), bucket, key)
 	}
+	conditional := ConditionalETagHeader(ifNoneMatch)
+	if conditional != "" {
+		request.Header.Set("If-None-Match", conditional)
+	}
 	signV4(request, credentials, region, "s3", "UNSIGNED-PAYLOAD", time.Now().UTC())
 	response, err := reader.client().Do(request)
 	if err != nil {
@@ -167,6 +188,11 @@ func (reader *HTTPS3Reader) getObjectWithScope(ctx context.Context, bucket, key,
 		return StateObject{}, redactS3Locator(fmt.Errorf("s3 read: %w", err), bucket, key)
 	}
 	defer func() { _ = response.Body.Close() }()
+	if conditional != "" {
+		if object, handled, condErr := conditionalOutcome(response.StatusCode, ifNoneMatch); handled {
+			return object, condErr
+		}
+	}
 	switch response.StatusCode {
 	case http.StatusOK:
 		// Continue below.

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
+	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/health"
 	"github.com/eshu-hq/eshu-sdk/collector/stdio"
@@ -35,6 +36,11 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) error {
+	return runAt(args, stdin, stdout, stderr, time.Now)
+}
+
+// runAt is run with an injectable clock so the 24h cursor backstop is testable.
+func runAt(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, now func() time.Time) error {
 	if len(args) > 0 && args[0] == "seed" {
 		return runSeed(args[1:], stdout, os.Getenv)
 	}
@@ -72,11 +78,12 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 	// fails the run instead of emitting late evidence.
 	monitor := health.NewMonitor(collector.DefaultResourceUse())
 	var result sdk.Result
+	var plan stdioPlan
 	var err error
 	if *sdkStdio {
-		var plan stdioPlan
-		plan, err = parseSDKStdio(stdin)
+		plan, err = parseSDKStdioAt(stdin, now().UTC())
 		if err == nil {
+			plan.cursor.logStart(stderr)
 			limits = plan.limits
 			result, err = runWithTimeout(func() (sdk.Result, error) {
 				return collectStdioPlan(plan)
@@ -113,8 +120,20 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 		monitor.ObserveSuccess(digest, time.Now().UTC())
 	}
 	logBlockingWarnings(stderr, result)
+	// The cursor decision line precedes the health snapshot so the health
+	// line stays the last stderr line.
+	var cursorUpdate *scopecursor.Update
+	if *sdkStdio {
+		cursorUpdate = plan.cursor.finish(stderr, result)
+	}
 	snapshot, resource := monitor.Snapshot()
 	logHealth(stderr, snapshot, resource)
+	if *sdkStdio {
+		// The cursor object is additive and optional: scopecursor.Encode
+		// refuses one on retryable or terminal results and otherwise writes
+		// the result byte-identical to json.Marshal when update is nil.
+		return scopecursor.Encode(stdout, result, cursorUpdate)
+	}
 	encoder := json.NewEncoder(stdout)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(result)
@@ -234,6 +253,11 @@ type stdioPlan struct {
 	previousDigest string
 	limits         collector.ResourceUse
 	claim          sdk.Claim
+	// cursor is the per-claim host scope cursor state (extracted from
+	// request.Config before any strict config decoding).
+	cursor cursorClaim
+	// now is the claim clock; the zero value selects time.Now.
+	now time.Time
 }
 
 // liveReaderFactory builds the S3 reader for live plans. The default
@@ -250,6 +274,11 @@ var liveReaderFactory = func() (collector.SourceReader, error) {
 // performs no collection itself so run() can report the effective limits
 // and enforce their wall-time bound around the collect step.
 func parseSDKStdio(stdin io.Reader) (stdioPlan, error) {
+	return parseSDKStdioAt(stdin, time.Now().UTC())
+}
+
+// parseSDKStdioAt is parseSDKStdio with an explicit claim clock.
+func parseSDKStdioAt(stdin io.Reader, now time.Time) (stdioPlan, error) {
 	var request sdkRequest
 	if err := stdio.DecodeRequest(stdin, &request); err != nil {
 		return stdioPlan{}, err
@@ -257,6 +286,11 @@ func parseSDKStdio(stdin io.Reader) (stdioPlan, error) {
 	if err := stdio.RequireProtocol(request.ProtocolVersion, sdk.ProtocolVersionV1Alpha1); err != nil {
 		return stdioPlan{}, err
 	}
+	// The host cursor is stripped before any strict config decoding. A
+	// malformed or oversized cursor fails open to a full scan (never
+	// terminal); run() logs the closed reason on stderr.
+	cursorState, cursorFound, config, invalidReason := scopecursor.ExtractFromConfig(request.Config)
+	request.Config = config
 	// A present source.input keeps the file path; a live activation
 	// (discovery/target_scopes, no input) resolves and fetches S3 state
 	// at claim time. Anything else fails closed with the missing-input
@@ -304,6 +338,14 @@ func parseSDKStdio(stdin io.Reader) (stdioPlan, error) {
 	plan.previousDigest = previousDigest
 	plan.limits = limits
 	plan.claim = claim
+	plan.now = now
+	plan.cursor = newCursorClaim(cursorState, cursorFound, invalidReason, request.Config, claim.Scope.ID, now)
+	if cursorFound {
+		// A valid host cursor owns the unchanged decision: the static
+		// digest must not hide a backstop, guard, or lineage change. Without
+		// a valid cursor the static freshness.previousDigest applies as before.
+		plan.previousDigest = ""
+	}
 	return plan, nil
 }
 
@@ -311,6 +353,11 @@ func parseSDKStdio(stdin io.Reader) (stdioPlan, error) {
 // bound: the file read and Collect for file plans, discovery plus S3
 // reads and Collect for live plans.
 func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
+	observedAt := plan.now
+	if observedAt.IsZero() {
+		observedAt = time.Now()
+	}
+	observedAt = observedAt.UTC()
 	if plan.live {
 		reader, err := liveReaderFactory()
 		if err != nil {
@@ -322,10 +369,12 @@ func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
 			plan.liveConfig,
 			reader,
 			collector.CollectOptions{
-				ObservedAt:     time.Now().UTC(),
+				ObservedAt:     observedAt,
 				SourceURI:      plan.sourceURI,
 				PreviousDigest: plan.previousDigest,
 				Limits:         plan.limits,
+				Prior:          plan.cursor.prior,
+				CursorObs:      plan.cursor.obs,
 			},
 		)
 	}
@@ -335,12 +384,14 @@ func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
 	}
 	defer func() { _ = file.Close() }()
 	opts := collector.CollectOptions{
-		ObservedAt:     time.Now().UTC(),
+		ObservedAt:     observedAt,
 		SourceURI:      plan.sourceURI,
 		PreviousDigest: plan.previousDigest,
 		BackendKind:    collector.BackendLocal,
 		Locator:        plan.inputPath,
 		Limits:         plan.limits,
+		Prior:          plan.cursor.prior,
+		CursorObs:      plan.cursor.obs,
 	}
 	result, err := collector.Collect(plan.claim, file, opts)
 	if errors.Is(err, collector.ErrStateMissingIdentity) {

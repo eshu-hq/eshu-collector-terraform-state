@@ -194,7 +194,13 @@ func (reader *HTTPTFEReader) ReadState(ctx context.Context, candidate DiscoveryC
 	if downloadRaw == "" {
 		return StateObject{}, errors.Join(ErrStateMissing, fmt.Errorf("tfe state version has no hosted-state-download-url"))
 	}
-	return reader.downloadState(ctx, base, downloadRaw, strings.TrimSpace(svDoc.Data.ID), token, hostname, org, workspace)
+	stateVersionID := strings.TrimSpace(svDoc.Data.ID)
+	// The state version ID is the ETag fallback when the download carries no
+	// ETag header, so a match here proves "unchanged" without a download.
+	if candidate.IfNoneMatch != "" && stateVersionID != "" && stateVersionID == candidate.IfNoneMatch {
+		return StateObject{ETag: stateVersionID, NotModified: true}, nil
+	}
+	return reader.downloadState(ctx, base, downloadRaw, stateVersionID, candidate.IfNoneMatch, token, hostname, org, workspace)
 }
 
 func (reader *HTTPTFEReader) doJSONAPI(ctx context.Context, rawURL, token string, out any, hostname, org, workspace string) error {
@@ -231,14 +237,15 @@ func (reader *HTTPTFEReader) doJSONAPI(ctx context.Context, rawURL, token string
 func (reader *HTTPTFEReader) downloadState(
 	ctx context.Context,
 	apiBase *url.URL,
-	downloadRaw, stateVersionID, token, hostname, org, workspace string,
+	downloadRaw, stateVersionID, ifNoneMatch, token, hostname, org, workspace string,
 ) (StateObject, error) {
+	conditional := ConditionalETagHeader(ifNoneMatch)
 	targetURL, err := validateDownloadURL("tfe", downloadRaw)
 	if err != nil {
 		return StateObject{}, redactSensitiveStrings(err, hostname, org, workspace, token, downloadRaw)
 	}
 	sendAuth := sameURLHost(apiBase, targetURL)
-	resp, err := reader.fetchDownloadOnce(ctx, targetURL, token, sendAuth, hostname, org, workspace)
+	resp, err := reader.fetchDownloadOnce(ctx, targetURL, token, sendAuth, conditional, hostname, org, workspace)
 	if err != nil {
 		return StateObject{}, err
 	}
@@ -257,7 +264,7 @@ func (reader *HTTPTFEReader) downloadState(
 			return StateObject{}, redactSensitiveStrings(valErr, hostname, org, workspace, token, nextRaw)
 		}
 		// Always strip Authorization on the single permitted redirect hop.
-		resp, err = reader.fetchDownloadOnce(ctx, nextURL, "", false, hostname, org, workspace)
+		resp, err = reader.fetchDownloadOnce(ctx, nextURL, "", false, conditional, hostname, org, workspace)
 		if err != nil {
 			return StateObject{}, err
 		}
@@ -267,6 +274,11 @@ func (reader *HTTPTFEReader) downloadState(
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if conditional != "" {
+		if cond, handled, condErr := conditionalOutcome(resp.StatusCode, ifNoneMatch); handled {
+			return cond, condErr
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return StateObject{}, classifyTFEStatusError(resp.StatusCode, hostname, org, workspace, token)
 	}
@@ -292,6 +304,7 @@ func (reader *HTTPTFEReader) fetchDownloadOnce(
 	targetURL *url.URL,
 	token string,
 	sendAuth bool,
+	ifNoneMatch string,
 	hostname, org, workspace string,
 ) (*http.Response, error) {
 	rawTarget := targetURL.String()
@@ -304,6 +317,9 @@ func (reader *HTTPTFEReader) fetchDownloadOnce(
 	}
 	if sendAuth && token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
 	resp, err := reader.client().Do(req)
 	if err != nil {

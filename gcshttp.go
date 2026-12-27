@@ -188,6 +188,10 @@ func (reader *HTTPGCSReader) ReadState(ctx context.Context, candidate DiscoveryC
 		return StateObject{}, redactSensitiveStrings(fmt.Errorf("build gcs read request: %w", err), bucket, object, token)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	conditional := ConditionalETagHeader(candidate.IfNoneMatch)
+	if conditional != "" {
+		req.Header.Set("If-None-Match", conditional)
+	}
 	resp, err := reader.client().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -196,6 +200,11 @@ func (reader *HTTPGCSReader) ReadState(ctx context.Context, candidate DiscoveryC
 		return StateObject{}, redactSensitiveStrings(fmt.Errorf("gcs read request failed: %w", err), bucket, object, token)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if conditional != "" {
+		if cond, handled, condErr := conditionalOutcome(resp.StatusCode, candidate.IfNoneMatch); handled {
+			return cond, condErr
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return StateObject{}, classifyGCSStatusError(resp.StatusCode, bucket, object, token)
 	}
