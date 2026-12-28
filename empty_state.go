@@ -9,7 +9,7 @@ package collector
 // resource and output) still parses as a JSON object root with matching
 // lineage/serial identity and still emits its unconditional snapshot fact,
 // so the parse succeeds and yields exactly one envelope with zero body
-// facts. That shape is what the tfstate trusted-deletion attestation (#8329)
+// facts. That shape is what the tfstate trusted-deletion attestation
 // gates on: only an empty body plus an explicit operator attestation stamps
 // TrustedDeletion onto the generation.
 //

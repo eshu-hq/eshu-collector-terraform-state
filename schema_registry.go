@@ -38,6 +38,7 @@ func isWriteOnlyPath(attrPath string) bool {
 	return false
 }
 
+// ResolveForProvider resolves a resource schema for the given provider and major version.
 func (r *registrySchemaResolver) ResolveForProvider(providerSource string, majorVersion int, resourceType string) (terraformschema.ResolvedSchema, error) {
 	if r == nil || r.registry == nil {
 		return terraformschema.ResolvedSchema{Mode: terraformschema.ResolutionNotFound}, nil
@@ -70,10 +71,12 @@ func (r *registrySchemaResolver) resolveEntity(providerSource string, majorVersi
 	return terraformschema.ResolvedSchema{}, false
 }
 
+// IsSensitiveAttribute reports whether an attribute is sensitive across any bundled provider.
 func (r *registrySchemaResolver) IsSensitiveAttribute(resourceType string, attributeKey string) bool {
 	return r.IsSensitiveAttributeForProvider("", 0, resourceType, attributeKey)
 }
 
+// IsSensitiveAttributeForProvider reports whether an attribute is sensitive or write-only.
 func (r *registrySchemaResolver) IsSensitiveAttributeForProvider(providerSource string, majorVersion int, resourceType string, attributeKey string) bool {
 	if r == nil {
 		return false
@@ -95,10 +98,12 @@ func (r *registrySchemaResolver) IsSensitiveAttributeForProvider(providerSource 
 	return false
 }
 
+// HasResourceType reports whether the resource type is known to the allowlist or registry.
 func (r *registrySchemaResolver) HasResourceType(resourceType string) bool {
 	return r.HasResourceTypeForProvider("", 0, resourceType)
 }
 
+// HasResourceTypeForProvider reports whether the resource type is known for the provider.
 func (r *registrySchemaResolver) HasResourceTypeForProvider(providerSource string, majorVersion int, resourceType string) bool {
 	if r == nil || isDeniedDriftResourceType(resourceType) {
 		return false
@@ -110,10 +115,12 @@ func (r *registrySchemaResolver) HasResourceTypeForProvider(providerSource strin
 	return ok
 }
 
+// HasAttribute reports whether an attribute is allowed and non-sensitive.
 func (r *registrySchemaResolver) HasAttribute(resourceType string, attributeKey string) bool {
 	return r.HasAttributeForProvider("", 0, resourceType, attributeKey)
 }
 
+// HasAttributeForProvider reports whether an attribute is allowed and non-sensitive for the provider.
 func (r *registrySchemaResolver) HasAttributeForProvider(providerSource string, majorVersion int, resourceType string, attributeKey string) bool {
 	if r == nil || isDeniedDriftResourceType(resourceType) {
 		return false
@@ -150,6 +157,7 @@ func (r *registrySchemaResolver) HasAttributeForProvider(providerSource string, 
 	return r.allowlist.HasAttribute(resourceType, attributeKey)
 }
 
+// HasAllowedPaths reports whether leaf-path allowlist pruning applies to the resource type.
 func (r *registrySchemaResolver) HasAllowedPaths(resourceType string) bool {
 	if r == nil {
 		return false
@@ -167,6 +175,7 @@ func (r *registrySchemaResolver) HasAllowedPaths(resourceType string) bool {
 	return true
 }
 
+// IsAllowedLeafPath reports whether a dotted attribute path is on the allowlist.
 func (r *registrySchemaResolver) IsAllowedLeafPath(resourceType string, dotPath string) bool {
 	if r == nil || !r.HasAllowedPaths(resourceType) {
 		return false
@@ -174,6 +183,7 @@ func (r *registrySchemaResolver) IsAllowedLeafPath(resourceType string, dotPath 
 	return r.allowlist.IsAllowedLeafPath(resourceType, dotPath)
 }
 
+// IsAllowedPathPrefix reports whether a dotted path prefixes an allowlisted leaf.
 func (r *registrySchemaResolver) IsAllowedPathPrefix(resourceType string, dotPath string) bool {
 	if r == nil || !r.HasAllowedPaths(resourceType) {
 		return false
@@ -181,6 +191,7 @@ func (r *registrySchemaResolver) IsAllowedPathPrefix(resourceType string, dotPat
 	return r.allowlist.IsAllowedPathPrefix(resourceType, dotPath)
 }
 
+// CoveredResourceTypes returns the sorted list of non-denied resource types covered by this resolver.
 func (r *registrySchemaResolver) CoveredResourceTypes() []string {
 	if r == nil {
 		return nil

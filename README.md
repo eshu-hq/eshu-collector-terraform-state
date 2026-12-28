@@ -45,40 +45,45 @@ never commits facts itself.
 
 ## Documentation
 
-Start at this repo's [docs index](docs/README.md), or go back to
-the [central Eshu documentation](https://github.com/eshu-hq/eshu/blob/main/docs/public/index.md)
-(including the [Terraform State Collector overview](https://github.com/eshu-hq/eshu/blob/main/docs/public/services/collector-terraform-state.md)).
-Shortcuts people use most:
-
 | Page | What you'll find there |
 |---|---|
-| [Getting started](docs/getting-started/README.md) | Run it once, see facts come back |
-| [Configuration](docs/reference/configuration.md) | Every config field, credentials, and the claim budget |
-| [Facts](docs/reference/facts.md) | The fact kinds it emits, mirroring the manifest |
-| [Diagrams](docs/diagrams/README.md) | Every diagram, with captions and text versions |
-| [S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md) | The least-privilege policy for live S3 reads |
-| [GCS read-only IAM policy](docs/reference/gcs-readonly-iam-policy.md) | `roles/storage.objectViewer` for live GCS reads |
-| [AzureRM read-only RBAC policy](docs/reference/azurerm-readonly-rbac-policy.md) | `Storage Blob Data Reader` for live AzureRM reads |
-| [HCP Terraform / TFE read-only token policy](docs/reference/tfe-readonly-token-policy.md) | Read-only state token setup for `remote`/`cloud` |
+| [Deployment guide](docs/deployment.md) | Quickstart, install, config, facts, scope cursor, troubleshooting, and release |
+| [Backend permissions](docs/permissions.md) | Least-privilege IAM, RBAC, and token policies for S3, GCS, AzureRM, and TFE |
+| [Diagrams](docs/diagrams/README.md) | Architecture, claim sequence, and failure-flow diagrams (all backends) |
+| [Contributing](CONTRIBUTING.md) | Local `make ci` checks and redaction/URI test gates |
+
+See also the [central Eshu documentation](https://github.com/eshu-hq/eshu/blob/main/docs/public/index.md)
+and the [Terraform State Collector overview](https://github.com/eshu-hq/eshu/blob/main/docs/public/services/collector-terraform-state.md).
 
 ## Required permissions and least-privilege IAM/RBAC policies
 
-The collector never writes, deletes, or locks Terraform state. Grant
-strictly read-only access for each backend you enable:
+The collector never writes, deletes, or locks Terraform state. Grant strictly
+read-only access for each backend you enable:
 
-- **AWS S3**: `s3:ListBucket` + `s3:GetObject` (optional `sts:AssumeRole`
-  for cross-account scopes, `kms:Decrypt` for SSE-KMS). See
-  [S3 read-only IAM policy](docs/reference/s3-readonly-iam-policy.md).
-- **Google Cloud Storage (`gcs`)**: `roles/storage.objectViewer` via
-  ADC / Workload Identity (`devstorage.read_only` scope). See
-  [GCS read-only IAM policy](docs/reference/gcs-readonly-iam-policy.md).
-- **Azure Blob Storage (`azurerm`)**: `Storage Blob Data Reader` via
-  Entra ID Workload Identity / Managed Identity. See
-  [AzureRM read-only RBAC policy](docs/reference/azurerm-readonly-rbac-policy.md).
-- **HCP Terraform / TFE (`remote`/`cloud`)**: Read-only state Team API
-  Token via environment variables (`TF_TOKEN_<HOST>`,
-  `ESHU_TFSTATE_TFE_TOKEN`, or `TFE_TOKEN`). See
-  [HCP Terraform / TFE read-only token policy](docs/reference/tfe-readonly-token-policy.md).
+```mermaid
+flowchart LR
+    ID["Workload identity / token env"] --> Auth{"Backend"}
+    Auth -->|"S3"| S3["s3:ListBucket + GetObject"]
+    Auth -->|"GCS"| GCS["storage.objectViewer"]
+    Auth -->|"AzureRM"| AZ["Storage Blob Data Reader"]
+    Auth -->|"TFE"| TFE["Read-state Team Token"]
+    S3 --> Read["Read + redact state"]
+    GCS --> Read
+    AZ --> Read
+    TFE --> Read
+```
+
+- **AWS S3**: `s3:ListBucket` + `s3:GetObject` (optional `sts:AssumeRole` /
+  `kms:Decrypt`).
+- **Google Cloud Storage (`gcs`)**: `roles/storage.objectViewer` via ADC /
+  Workload Identity.
+- **Azure Blob Storage (`azurerm`)**: `Storage Blob Data Reader` via Entra ID
+  Workload Identity / Managed Identity.
+- **HCP Terraform / TFE (`remote`/`cloud`)**: Read-only state Team API Token
+  via `TF_TOKEN_<HOST>`, `ESHU_TFSTATE_TFE_TOKEN`, or `TFE_TOKEN`.
+
+See [Backend permissions](docs/permissions.md) for copy-paste IAM/RBAC JSON,
+YAML, and CLI commands.
 
 ## Environment variables
 
@@ -112,8 +117,7 @@ if blank), not the environment.
 
 Local flags mirror the config file: `--input`, `--source-uri`,
 `--previous-digest`, `--max-records`, `--max-payload-bytes`, and
-`--claim-timeout-seconds`. See
-[Configuration](docs/reference/configuration.md) for the full field
+`--claim-timeout-seconds`. See [Deployment — Configuration](docs/deployment.md#configuration) for the full field
 reference.
 
 ## Related repos

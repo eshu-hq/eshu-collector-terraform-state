@@ -50,6 +50,7 @@ type scopedHTTPS3Reader struct {
 	externalID string
 }
 
+// GetObject fetches an S3 state object using the scoped assume-role session.
 func (scoped *scopedHTTPS3Reader) GetObject(ctx context.Context, bucket, key, region string) (StateObject, error) {
 	return scoped.base.getObjectWithScope(ctx, bucket, key, region, scoped.roleARN, scoped.externalID, "")
 }
@@ -59,6 +60,7 @@ func (scoped *scopedHTTPS3Reader) GetObjectIfNoneMatch(ctx context.Context, buck
 	return scoped.base.getObjectWithScope(ctx, bucket, key, region, scoped.roleARN, scoped.externalID, etag)
 }
 
+// ListKeys lists S3 state object keys using the scoped assume-role session.
 func (scoped *scopedHTTPS3Reader) ListKeys(ctx context.Context, bucket, region, prefix string) ([]string, error) {
 	return scoped.base.listKeysWithScope(ctx, bucket, region, prefix, scoped.roleARN, scoped.externalID)
 }

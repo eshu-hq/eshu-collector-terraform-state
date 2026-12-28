@@ -151,6 +151,7 @@ func NewDriftAllowlistSchemaResolver() ProviderSchemaResolver {
 	}
 }
 
+// HasAttribute reports whether the allowlist contains a non-sensitive attribute key.
 func (r *schemaResolver) HasAttribute(resourceType string, attributeKey string) bool {
 	if r == nil {
 		return false
@@ -166,6 +167,7 @@ func (r *schemaResolver) HasAttribute(resourceType string, attributeKey string) 
 	return ok
 }
 
+// IsSensitiveAttribute reports whether an attribute is marked sensitive or write-only.
 func (r *schemaResolver) IsSensitiveAttribute(resourceType string, attributeKey string) bool {
 	if r == nil {
 		return false
@@ -181,6 +183,7 @@ func (r *schemaResolver) IsSensitiveAttribute(resourceType string, attributeKey 
 	return ok
 }
 
+// HasResourceType reports whether the resource type exists in the allowlist.
 func (r *schemaResolver) HasResourceType(resourceType string) bool {
 	if r == nil {
 		return false
@@ -189,6 +192,7 @@ func (r *schemaResolver) HasResourceType(resourceType string) bool {
 	return ok
 }
 
+// HasAllowedPaths reports whether leaf-path allowlist entries exist for the resource type.
 func (r *schemaResolver) HasAllowedPaths(resourceType string) bool {
 	if r == nil {
 		return false
@@ -197,6 +201,7 @@ func (r *schemaResolver) HasAllowedPaths(resourceType string) bool {
 	return ok
 }
 
+// IsAllowedLeafPath reports whether dotPath is an allowlisted leaf for the resource type.
 func (r *schemaResolver) IsAllowedLeafPath(resourceType string, dotPath string) bool {
 	if r == nil {
 		return false
@@ -209,6 +214,7 @@ func (r *schemaResolver) IsAllowedLeafPath(resourceType string, dotPath string) 
 	return ok
 }
 
+// IsAllowedPathPrefix reports whether dotPath prefixes an allowlisted leaf for the resource type.
 func (r *schemaResolver) IsAllowedPathPrefix(resourceType string, dotPath string) bool {
 	if r == nil {
 		return false
@@ -221,6 +227,7 @@ func (r *schemaResolver) IsAllowedPathPrefix(resourceType string, dotPath string
 	return ok
 }
 
+// CoveredResourceTypes returns the sorted list of resource types in the allowlist.
 func (r *schemaResolver) CoveredResourceTypes() []string {
 	if r == nil {
 		return nil
