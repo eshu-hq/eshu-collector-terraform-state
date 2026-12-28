@@ -2,7 +2,7 @@
 // Copyright (c) 2025-2026 eshu-hq
 
 // Package scopecursor implements the additive host-owned scope cursor wire
-// contract shared across Eshu non-Git collector satellites (eshu-hq/eshu#13386).
+// contract shared across Eshu non-Git collector satellites.
 //
 // The host injects stored cursor state into Request.Config["host_scope_cursor"]
 // when present and omits the key on cursor miss. Satellites extract and strip

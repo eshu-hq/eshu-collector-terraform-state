@@ -328,6 +328,7 @@ type sourceReaderAsStateReader struct {
 	reader SourceReader
 }
 
+// ForTargetScope returns a reader scoped to the given TargetScope when supported.
 func (a sourceReaderAsStateReader) ForTargetScope(scope TargetScope) StateReader {
 	if scopeAware, ok := a.reader.(ScopeAwareSourceReader); ok {
 		return sourceReaderAsStateReader{reader: scopeAware.ForScope(scope)}
@@ -335,6 +336,7 @@ func (a sourceReaderAsStateReader) ForTargetScope(scope TargetScope) StateReader
 	return a
 }
 
+// ReadState reads one S3 state candidate, using conditional GET when supported.
 func (a sourceReaderAsStateReader) ReadState(ctx context.Context, candidate DiscoveryCandidate) (StateObject, error) {
 	if normalizeBackendKind(string(candidate.State.BackendKind)) != BackendS3 {
 		return StateObject{}, fmt.Errorf("terraform state backend kind %q has no live reader in this satellite", candidate.State.BackendKind)
@@ -346,6 +348,7 @@ func (a sourceReaderAsStateReader) ReadState(ctx context.Context, candidate Disc
 	return a.reader.GetObject(ctx, bucket, key, candidate.Region)
 }
 
+// ListCandidates lists S3 state candidates matching filter.
 func (a sourceReaderAsStateReader) ListCandidates(ctx context.Context, filter DiscoveryBackendFilter) ([]DiscoveryCandidate, error) {
 	kind := normalizeBackendKind(string(filter.BackendKind))
 	if kind != "" && kind != BackendS3 {

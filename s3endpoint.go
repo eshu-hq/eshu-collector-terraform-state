@@ -43,7 +43,7 @@ func ResolveS3Endpoint(getenv func(string) string) (string, error) {
 		return "", nil
 	}
 	// S3 allows single-label http for in-cluster storage (compose/cluster
-	// DNS) per the #9288 arbiter ruling; STS stays strict in s3auth.go.
+	// DNS); STS stays strict in s3auth.go.
 	return validateEndpointTrust(raw, true)
 }
 
@@ -137,8 +137,8 @@ func isLoopbackHost(host string) bool {
 
 // isSingleLabelHost reports whether a URL hostname is a bare DNS label:
 // not an IP literal and containing no dots, e.g. a compose service name.
-// Callers gate http on this only where the arbiter ruling allows
-// in-cluster cleartext (S3, never STS); the metadata denylist applies after
+// Callers gate http on this only where in-cluster cleartext is permitted
+// (S3, never STS); the metadata denylist applies after
 // this check, so single-label metadata names still fail closed.
 func isSingleLabelHost(host string) bool {
 	trimmed := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))

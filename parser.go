@@ -104,6 +104,7 @@ type limitedByteCounter struct {
 	limit int64
 }
 
+// Read reads up to the configured byte ceiling and fails closed once exceeded.
 func (c *limitedByteCounter) Read(p []byte) (int, error) {
 	if c.count >= c.limit {
 		return 0, fmt.Errorf("terraform state exceeds %d byte ceiling", c.limit-1)

@@ -27,10 +27,12 @@ type UnsupportedStateVersionError struct {
 	Version int
 }
 
+// Error returns the unsupported state version error message.
 func (e *UnsupportedStateVersionError) Error() string {
 	return fmt.Sprintf("%s: version %d", ErrUnsupportedStateVersion.Error(), e.Version)
 }
 
+// Unwrap returns ErrUnsupportedStateVersion.
 func (e *UnsupportedStateVersionError) Unwrap() error {
 	return ErrUnsupportedStateVersion
 }
