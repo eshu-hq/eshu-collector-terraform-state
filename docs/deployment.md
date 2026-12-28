@@ -44,12 +44,18 @@ entrypoint is `/usr/local/bin/collector --sdk-stdio` (see
 | `config.discovery.backend_filters[]` | Live discovery | None | Backend prefix listing or exact filters |
 | `config.target_scopes[]` | Live discovery | None | Allow-lists (`allowed_backends`, `allowed_regions`, `allowed_hostnames`) and AWS auth (`credential_mode`, `role_arn`, `external_id`) |
 
+State documents are capped at `33554432` bytes (32 MiB) via
+`maxStateBytes`/`maxLiveStateBytes`. Oversized local state files fail closed;
+oversized remote backend snapshots degrade to `ResultPartial` with a
+`state_too_large` warning.
+
 See [README.md](../README.md#environment-variables) for the complete
 environment variable table and [docs/permissions.md](permissions.md) for
 least-privilege IAM/RBAC/token policies across all four remote backends.
 
 Local flags mirror config: `--input`, `--source-uri`, `--previous-digest`,
-`--max-records`, `--max-payload-bytes`, and `--claim-timeout-seconds`.
+`--max-records`, `--max-payload-bytes`, and `--claim-timeout-seconds`. Zero
+selects the default bound; negative values fail.
 
 ## Credential-free locators and safety
 
@@ -115,7 +121,8 @@ cursor short-circuits as `unchanged` only when `config_fingerprint`,
 ETag, and locator hash all match. Remote backends send `If-None-Match` (`304`
 returns `unchanged`; `412`/`410` triggers full read). Partial or warning results
 emit `{"cursor_value": "terraform-state-unconfirmed"}` (no metadata). Retryable
-and terminal failures never emit a cursor.
+and terminal failures never emit a cursor. With a valid host cursor present,
+`freshness.previousDigest` is not consulted; without one, it applies as before.
 
 ## Troubleshooting
 
