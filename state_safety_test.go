@@ -90,10 +90,13 @@ func (h *captureSlogHandler) WithAttrs(_ []slog.Attr) slog.Handler { return h }
 func (h *captureSlogHandler) WithGroup(_ string) slog.Handler      { return h }
 
 func TestSkippedLockAndBackupKeysEmitStructuredDebugLogWithoutLeakingNames(t *testing.T) {
-	handler := &captureSlogHandler{}
+	defaultHandler := &captureSlogHandler{}
 	prev := slog.Default()
-	slog.SetDefault(slog.New(handler))
+	slog.SetDefault(slog.New(defaultHandler))
 	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	handler := &captureSlogHandler{}
+	ctx := WithLogger(context.Background(), slog.New(handler))
 
 	s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>secret-s3-key.tflock</Key></Contents><Contents><Key>secret-s3-key.tfstate.backup</Key></Contents><Contents><Key>ok.tfstate</Key></Contents></ListBucketResult>`))
@@ -112,7 +115,7 @@ func TestSkippedLockAndBackupKeysEmitStructuredDebugLogWithoutLeakingNames(t *te
 		HTTPClient: s3Server.Client(),
 		endpoint:   func(bucket, _ string) string { return s3Server.URL + "/" + bucket },
 	}
-	if _, err := s3Reader.ListKeys(context.Background(), "secret-s3-bucket", "us-east-1", "prod/"); err != nil {
+	if _, err := s3Reader.ListKeys(ctx, "secret-s3-bucket", "us-east-1", "prod/"); err != nil {
 		t.Fatalf("s3 ListKeys() error = %v", err)
 	}
 
@@ -130,7 +133,7 @@ func TestSkippedLockAndBackupKeysEmitStructuredDebugLogWithoutLeakingNames(t *te
 		t.Fatalf("NewHTTPGCSReader() error = %v", err)
 	}
 	gcsReader.TokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok"})
-	if _, err := gcsReader.ListCandidates(context.Background(), DiscoveryBackendFilter{BackendKind: BackendGCS, Bucket: "secret-gcs-bucket"}); err != nil {
+	if _, err := gcsReader.ListCandidates(ctx, DiscoveryBackendFilter{BackendKind: BackendGCS, Bucket: "secret-gcs-bucket"}); err != nil {
 		t.Fatalf("gcs ListCandidates() error = %v", err)
 	}
 
@@ -148,12 +151,16 @@ func TestSkippedLockAndBackupKeysEmitStructuredDebugLogWithoutLeakingNames(t *te
 		t.Fatalf("NewHTTPAzureRMReader() error = %v", err)
 	}
 	azReader.Credential = &staticAzureCredential{token: "tok"}
-	if _, err := azReader.ListCandidates(context.Background(), DiscoveryBackendFilter{
+	if _, err := azReader.ListCandidates(ctx, DiscoveryBackendFilter{
 		BackendKind:        BackendAzureRM,
 		StorageAccountName: "secretazacct01",
 		ContainerName:      "secretazcontainer",
 	}); err != nil {
 		t.Fatalf("azurerm ListCandidates() error = %v", err)
+	}
+
+	if len(defaultHandler.records) != 0 {
+		t.Fatalf("slog.Default() received %d unexpected records: %+v", len(defaultHandler.records), defaultHandler.records)
 	}
 
 	gotCounts := map[string]int64{}

@@ -7,8 +7,11 @@
 // state (see manifest.yaml), all at schema 1.0.0 under producer
 // dev.eshu.collector.terraform-state.
 //
-// Boundary: this package imports only the published SDK modules
-// (eshu-sdk/collector, eshu-sdk/factschema). It never imports go/internal,
-// another collector implementation, or any core Postgres/graph/queue handle.
-// Every one of those would fail the import-boundary test.
+// Boundary: this module imports only the published SDK modules
+// (eshu-sdk/collector, eshu-sdk/factschema, eshu-sdk/otel,
+// eshu-sdk/runtimecontract, eshu-sdk/terraformschema), OpenTelemetry
+// (go.opentelemetry.io/otel), cloud auth, and YAML libraries. It never
+// imports go/internal, another collector implementation, or any core
+// Postgres/graph/queue handle. Every one of those would fail the
+// import-boundary test.
 package collector

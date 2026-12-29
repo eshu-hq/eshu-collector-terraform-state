@@ -242,7 +242,7 @@ func (reader *HTTPS3Reader) listKeysWithScope(ctx context.Context, bucket, regio
 	keys := []string{}
 	skippedLockOrBackup := 0
 	defer func() {
-		logSkippedStateObjects(BackendS3, skippedLockOrBackup)
+		logSkippedStateObjects(ctx, BackendS3, skippedLockOrBackup)
 	}()
 	continuation := ""
 	for pages := 0; ; pages++ {

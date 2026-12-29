@@ -94,7 +94,7 @@ func (reader *HTTPGCSReader) ListCandidates(ctx context.Context, filter Discover
 	candidates := []DiscoveryCandidate{}
 	skippedLockOrBackup := 0
 	defer func() {
-		logSkippedStateObjects(BackendGCS, skippedLockOrBackup)
+		logSkippedStateObjects(ctx, BackendGCS, skippedLockOrBackup)
 	}()
 	pageToken := ""
 	for page := 0; ; page++ {

@@ -49,6 +49,7 @@ never commits facts itself.
 |---|---|
 | [Deployment guide](docs/deployment.md) | Quickstart, install, config, facts, scope cursor, troubleshooting, and release |
 | [Backend permissions](docs/permissions.md) | Least-privilege IAM, RBAC, and token policies for S3, GCS, AzureRM, and TFE |
+| [Telemetry reference](docs/reference/telemetry.md) | `BootstrapCollector`, `eshu_dp_tfstate_*` metrics, spans, W3C propagation, and canonical `stderr` JSON logs |
 | [Diagrams](docs/diagrams/README.md) | Architecture, claim sequence, and failure-flow diagrams (all backends) |
 | [Contributing](CONTRIBUTING.md) | Local `make ci` checks and redaction/URI test gates |
 
@@ -114,6 +115,11 @@ if blank), not the environment.
 | `ESHU_TFSTATE_REDACTION_SENSITIVE_KEYS` | No | Built-in sensitive key patterns | Comma-separated attribute names that, when non-empty, replace the built-in sensitive key list |
 | `ESHU_TFSTATE_REDACTION_RULE_SET_VERSION` | No | `default-v1` | Operator version label on the stderr health line |
 | `COLLECTOR_IMAGE_REF` | For `collector seed` without `--image-ref` | Unset | Digest-pinned image reference stamped into the seeded manifest |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | Unset (disabled) | OTLP endpoint for bounded non-fatal span export (read by `eshu-sdk/otel`) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | No | `grpc` | OTLP transport (`grpc` or `http/protobuf`; read by `eshu-sdk/otel`) |
+| `OTEL_EXPORTER_OTLP_INSECURE` | No | `false` | Disable TLS on bare `host:port` OTLP endpoints (read by `eshu-sdk/otel`) |
+| `TRACEPARENT` | No | Unset | W3C `traceparent` fallback when request `trace_context` is absent (read by `eshu-sdk/otel`) |
+| `TRACESTATE` | No | Unset | W3C `tracestate` fallback when request `trace_context` is absent (read by `eshu-sdk/otel`) |
 
 Local flags mirror the config file: `--input`, `--source-uri`,
 `--previous-digest`, `--max-records`, `--max-payload-bytes`, and
