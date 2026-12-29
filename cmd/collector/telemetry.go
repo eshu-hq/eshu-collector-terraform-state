@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -14,11 +15,13 @@ import (
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	sdkotel "github.com/eshu-hq/eshu-sdk/otel"
+	"github.com/eshu-hq/eshu-sdk/runtimecontract/telemetrycontract"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"gopkg.in/yaml.v3"
 )
 
@@ -58,10 +61,12 @@ type runOptions struct {
 	spanProcessor          sdktrace.SpanProcessor
 	disableGlobalProviders bool
 	shutdownTimeout        time.Duration
+	maxResultBytes         int
 }
 
 type collectorTelemetry struct {
 	rt                  *sdkotel.CollectorRuntime
+	logger              *slog.Logger
 	tracer              trace.Tracer
 	claimsTotal         metric.Int64Counter
 	statesReadTotal     metric.Int64Counter
@@ -69,6 +74,8 @@ type collectorTelemetry struct {
 	warningsTotal       metric.Int64Counter
 	readDurationSeconds metric.Float64Histogram
 }
+
+var readDurationBucketBounds = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 var (
 	manifestVersionOnce sync.Once
@@ -89,7 +96,10 @@ func manifestVersion() string {
 	return manifestVersionVal
 }
 
-func bootstrapTelemetry(ctx context.Context, stderr io.Writer, req sdk.Request, opts runOptions) (context.Context, *collectorTelemetry, error) {
+func bootstrapTelemetry(ctx context.Context, stderr io.Writer, req sdk.Request, opts runOptions) (context.Context, *collectorTelemetry) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	tracedCtx, rt, err := sdkotel.BootstrapCollector(ctx, sdkotel.CollectorConfig{
 		ServiceName:            collector.ServiceName,
 		ServiceVersion:         manifestVersion(),
@@ -100,69 +110,95 @@ func bootstrapTelemetry(ctx context.Context, stderr io.Writer, req sdk.Request, 
 		DisableGlobalProviders: opts.disableGlobalProviders,
 	}, req)
 	if err != nil {
-		return ctx, nil, err
+		return degradedTelemetry(ctx, stderr, req)
 	}
 	if opts.spanProcessor != nil {
 		rt.TracerProvider.RegisterSpanProcessor(opts.spanProcessor)
 	}
 
-	meter := rt.Meter("")
-	claimsTotal, err := meter.Int64Counter(
+	tel := &collectorTelemetry{
+		rt:     rt,
+		logger: rt.Logger,
+		tracer: rt.Tracer(""),
+	}
+	if err := tel.registerInstruments(rt.Meter("")); err != nil {
+		_ = rt.Shutdown(context.WithoutCancel(tracedCtx))
+		return degradedTelemetry(ctx, stderr, req)
+	}
+
+	return collector.WithLogger(tracedCtx, rt.Logger), tel
+}
+
+func (t *collectorTelemetry) registerInstruments(meter metric.Meter) error {
+	var err error
+	t.claimsTotal, err = meter.Int64Counter(
 		metricClaimsTotal,
 		metric.WithUnit("{claim}"),
 		metric.WithDescription("Terraform state collector claims processed by mode and outcome."),
 	)
 	if err != nil {
-		_ = rt.Shutdown(tracedCtx)
-		return tracedCtx, nil, err
+		return err
 	}
-	statesReadTotal, err := meter.Int64Counter(
+	t.statesReadTotal, err = meter.Int64Counter(
 		metricStatesReadTotal,
 		metric.WithUnit("{state}"),
-		metric.WithDescription("Terraform state reads attempted by backend kind and outcome."),
+		metric.WithDescription("Per-claim Terraform state read step executions by backend kind and outcome."),
 	)
 	if err != nil {
-		_ = rt.Shutdown(tracedCtx)
-		return tracedCtx, nil, err
+		return err
 	}
-	factsEmittedTotal, err := meter.Int64Counter(
+	t.factsEmittedTotal, err = meter.Int64Counter(
 		metricFactsEmittedTotal,
 		metric.WithUnit("{fact}"),
 		metric.WithDescription("Terraform state facts emitted by declared fact kind."),
 	)
 	if err != nil {
-		_ = rt.Shutdown(tracedCtx)
-		return tracedCtx, nil, err
+		return err
 	}
-	warningsTotal, err := meter.Int64Counter(
+	t.warningsTotal, err = meter.Int64Counter(
 		metricWarningsTotal,
 		metric.WithUnit("{warning}"),
 		metric.WithDescription("Terraform state warnings emitted by closed warning kind."),
 	)
 	if err != nil {
-		_ = rt.Shutdown(tracedCtx)
-		return tracedCtx, nil, err
+		return err
 	}
-	readDurationSeconds, err := meter.Float64Histogram(
+	t.readDurationSeconds, err = meter.Float64Histogram(
 		metricReadDurationSeconds,
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of Terraform state read and parse execution in seconds."),
+		metric.WithExplicitBucketBoundaries(readDurationBucketBounds...),
 	)
-	if err != nil {
-		_ = rt.Shutdown(tracedCtx)
-		return tracedCtx, nil, err
-	}
+	return err
+}
 
-	loggedCtx := collector.WithLogger(tracedCtx, rt.Logger)
+func degradedTelemetry(ctx context.Context, stderr io.Writer, req sdk.Request) (context.Context, *collectorTelemetry) {
+	writer := stderr
+	if writer == nil {
+		writer = os.Stderr
+	}
+	bootstrap, err := telemetrycontract.NewBootstrap(collector.ServiceName)
+	if err != nil {
+		bootstrap = telemetrycontract.Bootstrap{
+			ServiceName:      collector.ServiceName,
+			ServiceNamespace: telemetrycontract.DefaultServiceNamespace,
+			MeterName:        telemetrycontract.DefaultSignalName,
+			TracerName:       telemetrycontract.DefaultSignalName,
+			LoggerName:       telemetrycontract.DefaultSignalName,
+		}
+	}
+	logger := telemetrycontract.NewLoggerWithWriter(bootstrap, "collector", "collector", writer)
+	tracedCtx := sdkotel.ExtractTraceContext(ctx, req.TraceContext)
+	loggedCtx := collector.WithLogger(tracedCtx, logger)
+	logger.WarnContext(
+		loggedCtx,
+		"collector.telemetry_bootstrap_degraded",
+		slog.String("error_kind", errorKindTelemetryBootstrapFailed),
+	)
 	return loggedCtx, &collectorTelemetry{
-		rt:                  rt,
-		tracer:              rt.Tracer(""),
-		claimsTotal:         claimsTotal,
-		statesReadTotal:     statesReadTotal,
-		factsEmittedTotal:   factsEmittedTotal,
-		warningsTotal:       warningsTotal,
-		readDurationSeconds: readDurationSeconds,
-	}, nil
+		logger: logger,
+		tracer: nooptrace.NewTracerProvider().Tracer(""),
+	}
 }
 
 func (t *collectorTelemetry) startCollectSpan(ctx context.Context, mode, backendKind string) (context.Context, trace.Span) {
@@ -193,18 +229,20 @@ func (t *collectorTelemetry) observeRun(
 	safeBackend := closedBackendKind(backendKind)
 	outcome := closedOutcome(result.State, runErr)
 
-	t.readDurationSeconds.Record(ctx, readDuration.Seconds(), metric.WithAttributes(
-		attribute.String("backend_kind", safeBackend),
-		attribute.String("outcome", outcome),
-	))
-	t.statesReadTotal.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("backend_kind", safeBackend),
-		attribute.String("outcome", outcome),
-	))
-	t.claimsTotal.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("mode", safeMode),
-		attribute.String("outcome", outcome),
-	))
+	if t.rt != nil {
+		t.readDurationSeconds.Record(ctx, readDuration.Seconds(), metric.WithAttributes(
+			attribute.String("backend_kind", safeBackend),
+			attribute.String("outcome", outcome),
+		))
+		t.statesReadTotal.Add(ctx, 1, metric.WithAttributes(
+			attribute.String("backend_kind", safeBackend),
+			attribute.String("outcome", outcome),
+		))
+		t.claimsTotal.Add(ctx, 1, metric.WithAttributes(
+			attribute.String("mode", safeMode),
+			attribute.String("outcome", outcome),
+		))
+	}
 
 	factCounts := make(map[string]int64)
 	warningCounts := make(map[string]int64)
@@ -218,15 +256,17 @@ func (t *collectorTelemetry) observeRun(
 				warningCounts[closedWarningKind(rawKind)]++
 			}
 		}
-		for kind, count := range factCounts {
-			t.factsEmittedTotal.Add(ctx, count, metric.WithAttributes(
-				attribute.String("fact_kind", kind),
-			))
-		}
-		for kind, count := range warningCounts {
-			t.warningsTotal.Add(ctx, count, metric.WithAttributes(
-				attribute.String("warning_kind", kind),
-			))
+		if t.rt != nil {
+			for kind, count := range factCounts {
+				t.factsEmittedTotal.Add(ctx, count, metric.WithAttributes(
+					attribute.String("fact_kind", kind),
+				))
+			}
+			for kind, count := range warningCounts {
+				t.warningsTotal.Add(ctx, count, metric.WithAttributes(
+					attribute.String("warning_kind", kind),
+				))
+			}
 		}
 	}
 
@@ -246,16 +286,17 @@ func (t *collectorTelemetry) observeRun(
 	switch {
 	case runErr != nil:
 		collectSpan.SetStatus(codes.Error, "claim-error")
-		t.rt.Logger.ErrorContext(
+		t.logger.ErrorContext(
 			ctx,
 			"terraform state claim failed",
 			slog.String("mode", safeMode),
 			slog.String("backend_kind", safeBackend),
 			slog.String("outcome", outcome),
+			slog.String("error_kind", classifyErrorKind(runErr)),
 		)
 	case result.State == sdk.ResultTerminal:
 		collectSpan.SetStatus(codes.Error, "claim-terminal")
-		t.rt.Logger.WarnContext(
+		t.logger.WarnContext(
 			ctx,
 			"terraform state claim terminal",
 			slog.String("mode", safeMode),
@@ -263,7 +304,7 @@ func (t *collectorTelemetry) observeRun(
 			slog.String("outcome", outcome),
 		)
 	case result.State == sdk.ResultPartial || result.State == sdk.ResultRetryable:
-		t.rt.Logger.WarnContext(
+		t.logger.WarnContext(
 			ctx,
 			"terraform state claim completed with degraded state",
 			slog.String("mode", safeMode),
@@ -273,7 +314,7 @@ func (t *collectorTelemetry) observeRun(
 			slog.Int("warning_count", totalWarnings),
 		)
 	default:
-		t.rt.Logger.InfoContext(
+		t.logger.InfoContext(
 			ctx,
 			"terraform state claim completed",
 			slog.String("mode", safeMode),
@@ -287,10 +328,17 @@ func (t *collectorTelemetry) observeRun(
 }
 
 func (t *collectorTelemetry) finalize(ctx context.Context, result *sdk.Result) {
+	if t == nil || t.rt == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = context.WithoutCancel(ctx)
 	if result != nil {
 		tel, err := t.rt.CollectTelemetry(ctx)
 		if err != nil {
-			t.rt.Logger.WarnContext(ctx, "non-fatal collector telemetry snapshot error", slog.String("error_kind", "collect_telemetry"))
+			t.logger.WarnContext(ctx, "non-fatal collector telemetry snapshot error", slog.String("error_kind", "collect_telemetry"))
 		} else {
 			result.Telemetry = tel
 		}

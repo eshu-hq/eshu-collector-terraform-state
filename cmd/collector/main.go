@@ -31,7 +31,7 @@ type sdkRequest struct {
 
 func main() {
 	if err := runWithOptions(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, runOptions{now: time.Now}); err != nil {
-		fmt.Fprintf(os.Stderr, "collector: %v\n", err)
+		_, _ = fmt.Fprintf(os.Stderr, "collector: %s\n", classifyErrorKind(err))
 		os.Exit(1)
 	}
 }
@@ -53,10 +53,13 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 		opts.now = time.Now
 	}
 	if len(args) > 0 && args[0] == "seed" {
-		return runSeed(args[1:], stdout, os.Getenv)
+		if err := runSeed(args[1:], stdout, os.Getenv); err != nil {
+			return &classifiedError{kind: errorKindSeedFailed, cause: err}
+		}
+		return nil
 	}
 	flags := flag.NewFlagSet("collector", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 	inputPath := flags.String("input", "testdata/complete.json", "source JSON input file")
 	sourceURI := flags.String("source-uri", "https://example.invalid/source/terraform-state", "credential-free source URI")
 	previousDigest := flags.String("previous-digest", "", "previous report digest for unchanged detection")
@@ -65,10 +68,13 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 	claimTimeoutSeconds := flags.Int("claim-timeout-seconds", 0, "claim timeout in seconds (0 selects the default bound)")
 	sdkStdio := flags.Bool("sdk-stdio", false, "read one collector SDK host request from stdin")
 	if err := flags.Parse(args); err != nil {
-		return err
+		return &classifiedError{kind: errorKindInvalidFlags, cause: err}
 	}
 	if *maxRecords < 0 || *maxPayloadBytes < 0 || *claimTimeoutSeconds < 0 {
-		return fmt.Errorf("limits must be non-negative (0 selects defaults)")
+		return &classifiedError{
+			kind:    errorKindInvalidFlags,
+			safeMsg: "limits must be non-negative (0 selects defaults)",
+		}
 	}
 	limits := collector.DefaultResourceUse()
 	if *maxRecords > 0 {
@@ -92,7 +98,9 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 	}
 	if *sdkStdio {
 		plan, err = parseSDKStdioAt(stdin, opts.now().UTC())
-		if err == nil {
+		if err != nil {
+			err = &classifiedError{kind: errorKindInvalidRequest, cause: err}
+		} else {
 			plan.cursor.logStart(stderr)
 			limits = plan.limits
 			telemetryReq = sdk.Request{
@@ -113,9 +121,7 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 	var telRT *collectorTelemetry
 	var telCtx context.Context
 	if err == nil {
-		telCtx, telRT, err = bootstrapTelemetry(context.Background(), stderr, telemetryReq, opts)
-	}
-	if err == nil {
+		telCtx, telRT = bootstrapTelemetry(context.Background(), stderr, telemetryReq, opts)
 		collectCtx, collectSpan := telRT.startCollectSpan(telCtx, mode, backendKind)
 		readCtx, readSpan := telRT.startReadSpan(collectCtx, mode, backendKind)
 		readStart := time.Now()
@@ -138,7 +144,7 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 	}
 	monitor.SetResource(limits)
 	if err != nil {
-		monitor.ObserveFailure(stdio.FirstLine(err.Error()))
+		monitor.ObserveFailure(classifyErrorKind(err))
 		snapshot, resource := monitor.Snapshot()
 		logHealth(stderr, snapshot, resource)
 		return err
@@ -164,23 +170,35 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 		monitor.ObserveSuccess(digest, time.Now().UTC())
 	}
 	logBlockingWarnings(stderr, result)
-	// The cursor decision line precedes the health snapshot so the health
-	// line stays the last stderr line.
+	// The cursor decision line and any telemetry-budget warning precede the
+	// health snapshot so the health line stays the last stderr line.
 	var cursorUpdate *scopecursor.Update
 	if *sdkStdio {
 		cursorUpdate = plan.cursor.finish(stderr, result)
 	}
+	payload, encodeErr := telRT.marshalResultWithBudget(
+		telCtx,
+		*sdkStdio,
+		result,
+		cursorUpdate,
+		effectiveMaxResultBytes(opts),
+	)
+	if encodeErr != nil {
+		monitor.ObserveFailure(classifyErrorKind(encodeErr))
+		snapshot, resource := monitor.Snapshot()
+		logHealth(stderr, snapshot, resource)
+		return encodeErr
+	}
 	snapshot, resource := monitor.Snapshot()
 	logHealth(stderr, snapshot, resource)
-	if *sdkStdio {
-		// The cursor object is additive and optional: scopecursor.Encode
-		// refuses one on retryable or terminal results and otherwise writes
-		// the result byte-identical to json.Marshal when update is nil.
-		return scopecursor.Encode(stdout, result, cursorUpdate)
+	n, writeErr := stdout.Write(payload)
+	if writeErr != nil {
+		return &classifiedError{kind: errorKindEncodeFailed, cause: writeErr}
 	}
-	encoder := json.NewEncoder(stdout)
-	encoder.SetIndent("", "  ")
-	return encoder.Encode(result)
+	if n != len(payload) {
+		return &classifiedError{kind: errorKindEncodeFailed, cause: io.ErrShortWrite}
+	}
+	return nil
 }
 
 func logBlockingWarnings(stderr io.Writer, result sdk.Result) {
@@ -231,7 +249,7 @@ func logHealth(stderr io.Writer, snapshot health.Health, resource collector.Reso
 func collectLocalFlags(inputPath, sourceURI, previousDigest string, limits collector.ResourceUse) (sdk.Result, error) {
 	file, err := os.Open(inputPath) // #nosec G304 -- inputPath is the operator --input CLI flag naming a local file, never request-derived
 	if err != nil {
-		return sdk.Result{}, err
+		return sdk.Result{}, &classifiedError{kind: errorKindInputOpenFailed, cause: err}
 	}
 	defer func() { _ = file.Close() }()
 	claim := demoClaim()
@@ -278,7 +296,10 @@ func runWithTimeoutContext(ctx context.Context, work func(context.Context) (sdk.
 	case finished := <-done:
 		return finished.result, finished.err
 	case <-workCtx.Done():
-		return sdk.Result{}, fmt.Errorf("claim wall-time bound of %d seconds exceeded", limits.ClaimTimeoutSeconds)
+		return sdk.Result{}, &classifiedError{
+			kind:    errorKindClaimTimeout,
+			safeMsg: fmt.Sprintf("claim wall-time bound of %d seconds exceeded", limits.ClaimTimeoutSeconds),
+		}
 	}
 }
 
@@ -402,7 +423,7 @@ func collectStdioPlanContext(ctx context.Context, plan stdioPlan) (sdk.Result, e
 	if plan.live {
 		reader, err := liveReaderFactory()
 		if err != nil {
-			return sdk.Result{}, err
+			return sdk.Result{}, &classifiedError{kind: errorKindReaderInitFailed, cause: err}
 		}
 		return collector.CollectLive(
 			ctx,
@@ -421,7 +442,7 @@ func collectStdioPlanContext(ctx context.Context, plan stdioPlan) (sdk.Result, e
 	}
 	file, err := os.Open(plan.inputPath)
 	if err != nil {
-		return sdk.Result{}, err
+		return sdk.Result{}, &classifiedError{kind: errorKindInputOpenFailed, cause: err}
 	}
 	defer func() { _ = file.Close() }()
 	opts := collector.CollectOptions{

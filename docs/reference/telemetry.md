@@ -8,8 +8,15 @@ bounded in-process metrics, W3C-correlated spans, and canonical JSON logs on
 
 ## Bootstrap lifecycle
 
-Each invocation of `./collector` (both `--sdk-stdio` and local-flag runs)
-executes one short-lived telemetry lifecycle:
+Each claim invocation of `./collector` (both `--sdk-stdio` and local-flag runs)
+executes one short-lived telemetry lifecycle. The `collector seed` subcommand
+installs the binary and manifest into a target directory, prints its one-line
+install summary on `stdout`, and exits without bootstrapping telemetry.
+
+Telemetry bootstrap errors (for example, an invalid OTLP protocol or endpoint
+override) are non-fatal: the collector degrades to a no-op telemetry runtime,
+emits one bounded canonical `WARN` (`collector.telemetry_bootstrap_degraded`)
+without echoing raw OTLP URLs or credentials, and continues state collection.
 
 1. **W3C trace extraction**: `BootstrapCollector` extracts the parent span
    context from `Request.TraceContext` (`trace_context.traceparent` and
@@ -19,13 +26,18 @@ executes one short-lived telemetry lifecycle:
    name `eshu-collector-terraform-state` and namespace `eshu`.
 3. **Span execution**: Wraps the claim in a `tfstate.collect` span and the
    state read/parse step in a child `tfstate.read` span.
-4. **Result relay**: Snapshots recorded counters and histograms via
-   `CollectorRuntime.CollectTelemetry(ctx)` into `collector.Result.Telemetry`
-   before writing the JSON result to `stdout`.
-5. **Bounded OTLP flush**: Calls `CollectorRuntime.Shutdown(ctx)` before the
-   closing `collector health:` line on `stderr`. Flush wall time is bounded
-   (default `500ms`) and strictly non-fatal so an unreachable OTLP endpoint
-   never stalls or fails a claim.
+4. **Result relay & stdout budget**: Snapshots recorded counters and histograms
+   via `CollectorRuntime.CollectTelemetry(context.WithoutCancel(ctx))` into
+   `collector.Result.Telemetry` before writing the JSON result to `stdout`. If
+   attaching `result.Telemetry` pushes the encoded payload over the effective
+   `MaxResultBytes` stdout cap (default `paging.DefaultStdoutLimitBytes`), the
+   collector drops `result.Telemetry`, logs a bounded canonical `WARN`
+   (`collector.telemetry_dropped_over_budget`, byte counts only), and
+   re-marshals so collected facts survive.
+5. **Bounded OTLP flush**: Calls `CollectorRuntime.Shutdown(context.WithoutCancel(ctx))`
+   before the closing `collector health:` line on `stderr`. Flush wall time is
+   bounded (default `500ms`) and strictly non-fatal so an unreachable OTLP
+   endpoint never stalls or fails a claim.
 
 ## Metrics (`eshu_dp_tfstate_*`)
 
@@ -36,10 +48,10 @@ emission on `collector.Result.Telemetry`.
 | Metric | Type | Unit | Labels (closed set) | Meaning |
 |---|---|---|---|---|
 | `eshu_dp_tfstate_claims_total` | Counter (`int64`) | `{claim}` | `mode`, `outcome` | Collector claims processed |
-| `eshu_dp_tfstate_states_read_total` | Counter (`int64`) | `{state}` | `backend_kind`, `outcome` | Terraform state read attempts |
+| `eshu_dp_tfstate_states_read_total` | Counter (`int64`) | `{state}` | `backend_kind`, `outcome` | Per-claim state read step executions (one per claim, labeled by backend kind and outcome) |
 | `eshu_dp_tfstate_facts_emitted_total` | Counter (`int64`) | `{fact}` | `fact_kind` | Emitted facts by declared fact kind |
 | `eshu_dp_tfstate_warnings_total` | Counter (`int64`) | `{warning}` | `warning_kind` | Emitted `terraform_state_warning` facts |
-| `eshu_dp_tfstate_read_duration_seconds` | Histogram (`float64`) | `s` | `backend_kind`, `outcome` | Wall-clock duration of state read and parse |
+| `eshu_dp_tfstate_read_duration_seconds` | Histogram (`float64`) | `s` | `backend_kind`, `outcome` | Wall-clock duration of state read and parse (explicit seconds buckets: `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5`, `1`, `2.5`, `5`, `10`, `30`) |
 
 ### Closed label vocabularies
 

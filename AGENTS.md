@@ -29,9 +29,11 @@ contract.
 
 ## Telemetry and stdio wire contract
 
-- `stdout` is strictly reserved for the single JSON `collector.Result` payload
-  (with optional top-level `cursor` and `telemetry`). Never write logs or
-  diagnostics to `stdout`.
+- For claim runs (`--sdk-stdio` and local-flag mode), `stdout` is strictly
+  reserved for the single JSON `collector.Result` payload (with optional
+  top-level `cursor` and `telemetry`). Never write logs or diagnostics to
+  `stdout`. (`collector seed` is the sole carve-out: it prints its one-line
+  install summary to `stdout` and exits without bootstrapping telemetry.)
 - Bootstrap telemetry through `github.com/eshu-hq/eshu-sdk/otel`
   (`BootstrapCollector`) with bounded non-fatal shutdown.
 - Emit metrics strictly under `eshu_dp_tfstate_` with closed-set labels and
