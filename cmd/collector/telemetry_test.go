@@ -474,6 +474,9 @@ func TestClosedTelemetryLabelNormalizers(t *testing.T) {
 	if got := closedFactKind("secret.fact.kind"); got != "other" {
 		t.Fatalf("closedFactKind(unknown) = %q, want other", got)
 	}
+	if got := closedWarningKind(collector.WarningKindProviderSchemaNotCovered); got != collector.WarningKindProviderSchemaNotCovered {
+		t.Fatalf("closedWarningKind(provider_schema_not_covered) = %q, want %q", got, collector.WarningKindProviderSchemaNotCovered)
+	}
 	if got := closedWarningKind("secret-warning"); got != "other" {
 		t.Fatalf("closedWarningKind(unknown) = %q, want other", got)
 	}

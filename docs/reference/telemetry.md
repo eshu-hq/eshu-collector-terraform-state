@@ -64,7 +64,8 @@ Every label value is normalized through an explicit allowlist before recording:
   or `other`
 - `warning_kind`: `state_missing_identity`, `state_missing`, `state_too_large`,
   `unsupported_encrypted_state`, `unsupported_state_version`,
-  `partial_collection`, `schema_unavailable`, `schema_drift`, or `other`
+  `provider_schema_not_covered`, `partial_collection`, `schema_unavailable`,
+  `schema_drift`, or `other`
 
 ## Spans
 

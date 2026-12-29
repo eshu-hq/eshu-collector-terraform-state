@@ -447,6 +447,7 @@ func closedWarningKind(kind string) string {
 		"state_too_large",
 		collector.WarningKindUnsupportedEncryptedState,
 		collector.WarningKindUnsupportedStateVersion,
+		collector.WarningKindProviderSchemaNotCovered,
 		"partial_collection",
 		"schema_unavailable",
 		"schema_drift":
