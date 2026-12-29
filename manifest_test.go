@@ -71,4 +71,7 @@ func TestManifestReleaseProvenance(t *testing.T) {
 	if strings.TrimSpace(manifest.Spec.Telemetry.MetricsPrefix) == "" {
 		t.Fatal("manifest missing telemetry metrics prefix")
 	}
+	if manifest.Spec.Telemetry.MetricsPrefix != MetricsPrefix {
+		t.Fatalf("manifest telemetry metricsPrefix = %q, want %q", manifest.Spec.Telemetry.MetricsPrefix, MetricsPrefix)
+	}
 }

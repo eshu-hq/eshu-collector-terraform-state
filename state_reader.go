@@ -72,14 +72,18 @@ func classifySkippedStateObjectKey(key string) (skip bool, lockOrBackup bool) {
 // logSkippedStateObjects emits a structured debug log when .tflock or
 // .tfstate.backup keys are skipped during a backend listing, recording only
 // backend_kind and skipped_count (never bucket, container, or object names).
-func logSkippedStateObjects(backend BackendKind, skippedCount int) {
+func logSkippedStateObjects(ctx context.Context, backend BackendKind, skippedCount int) {
 	if skippedCount <= 0 {
 		return
 	}
-	slog.Default().Debug(
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	LoggerFromContext(ctx).DebugContext(
+		ctx,
 		"skipped terraform state lock or backup objects during listing",
-		"backend_kind", string(backend),
-		"skipped_count", skippedCount,
+		slog.String("backend_kind", string(backend)),
+		slog.Int("skipped_count", skippedCount),
 	)
 }
 
@@ -365,7 +369,7 @@ func (a sourceReaderAsStateReader) ListCandidates(ctx context.Context, filter Di
 	out := make([]DiscoveryCandidate, 0, len(keys))
 	skippedLockOrBackup := 0
 	defer func() {
-		logSkippedStateObjects(BackendS3, skippedLockOrBackup)
+		logSkippedStateObjects(ctx, BackendS3, skippedLockOrBackup)
 	}()
 	for _, key := range keys {
 		if skip, lockOrBackup := classifySkippedStateObjectKey(key); skip {

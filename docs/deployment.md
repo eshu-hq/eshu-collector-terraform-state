@@ -109,10 +109,12 @@ schema version `1.0.0`, `observed` confidence):
 
 ## Operations and scope cursor
 
-Each run writes one `collector health:` JSON line to stderr with liveness, last
-success time and digest, failure count/reason, retry depth, and effective
-limits (no credentials or payloads). Manifest declares metric prefix
-`eshu_dp_tfstate_`.
+Each run bootstraps OpenTelemetry via `eshu-sdk/otel`, records bounded
+`eshu_dp_tfstate_*` counters and histograms relayed on `collector.Result.Telemetry`,
+emits `tfstate.collect` / `tfstate.read` spans with W3C trace propagation, and
+writes canonical JSON logs to `stderr` followed by the closing `collector health:`
+JSON line (no credentials or payloads). See [Telemetry reference](reference/telemetry.md)
+for the complete metric, span, log, and environment-variable contract.
 
 The host may inject `host_scope_cursor` into claim config (stripped before
 decoding; malformed values log `ignored_invalid` and run a full read). A stored
@@ -140,8 +142,11 @@ See [Diagrams](diagrams/README.md) for architecture and failure-flow visuals.
 
 | Dependency | Version or contract | Where pinned |
 |---|---|---|
-| `github.com/eshu-hq/eshu-sdk/collector` | `v0.3.0` | [go.mod](../go.mod) |
+| `github.com/eshu-hq/eshu-sdk/collector` | `v0.5.0` | [go.mod](../go.mod) |
 | `github.com/eshu-hq/eshu-sdk/factschema` | `v0.2.0` | [go.mod](../go.mod) |
+| `github.com/eshu-hq/eshu-sdk/otel` | `v0.1.0` | [go.mod](../go.mod) |
+| `github.com/eshu-hq/eshu-sdk/runtimecontract` | `v0.5.0` | [go.mod](../go.mod) |
+| `github.com/eshu-hq/eshu-sdk/terraformschema` | `v0.1.0` | [go.mod](../go.mod) |
 | Host protocol | `collector-sdk/v1alpha1`, `process` adapter | [manifest.yaml](../manifest.yaml) |
 | Eshu core compatibility | `>=0.1.1 <0.2.0` | [manifest.yaml](../manifest.yaml) |
 | Producer identity | `dev.eshu.collector.terraform-state`, version `0.3.0` | [manifest.yaml](../manifest.yaml) |

@@ -125,7 +125,7 @@ func (reader *HTTPAzureRMReader) ListCandidates(ctx context.Context, filter Disc
 	candidates := []DiscoveryCandidate{}
 	skippedLockOrBackup := 0
 	defer func() {
-		logSkippedStateObjects(BackendAzureRM, skippedLockOrBackup)
+		logSkippedStateObjects(ctx, BackendAzureRM, skippedLockOrBackup)
 	}()
 	marker := ""
 	for page := 0; ; page++ {

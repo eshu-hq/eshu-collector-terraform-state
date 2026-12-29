@@ -22,14 +22,15 @@ import (
 )
 
 type sdkRequest struct {
-	ProtocolVersion string         `json:"protocol_version"`
-	Claim           sdk.Claim      `json:"claim"`
-	Contract        sdk.Contract   `json:"contract"`
-	Config          map[string]any `json:"config,omitempty"`
+	ProtocolVersion string            `json:"protocol_version"`
+	Claim           sdk.Claim         `json:"claim"`
+	Contract        sdk.Contract      `json:"contract"`
+	Config          map[string]any    `json:"config,omitempty"`
+	TraceContext    *sdk.TraceContext `json:"trace_context,omitempty"`
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+	if err := runWithOptions(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, runOptions{now: time.Now}); err != nil {
 		fmt.Fprintf(os.Stderr, "collector: %v\n", err)
 		os.Exit(1)
 	}
@@ -41,6 +42,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) err
 
 // runAt is run with an injectable clock so the 24h cursor backstop is testable.
 func runAt(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, now func() time.Time) error {
+	return runWithOptions(args, stdin, stdout, stderr, runOptions{
+		now:                    now,
+		disableGlobalProviders: true,
+	})
+}
+
+func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, opts runOptions) error {
+	if opts.now == nil {
+		opts.now = time.Now
+	}
 	if len(args) > 0 && args[0] == "seed" {
 		return runSeed(args[1:], stdout, os.Getenv)
 	}
@@ -69,28 +80,61 @@ func runAt(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer, n
 	if *claimTimeoutSeconds > 0 {
 		limits.ClaimTimeoutSeconds = *claimTimeoutSeconds
 	}
-	// The health monitor is the operator signal behind the SDK health monitor: every
-	// outcome below is observed, and the snapshot line on stderr carries
-	// liveness, freshness, failure, and retry state. Adopters graduate this
-	// to their logs/metrics/status endpoint; the shape stays the same.
-	// The monitor reports the effective limits for the mode in use, and
-	// collection runs under a wall-time bound in both modes: breaching it
-	// fails the run instead of emitting late evidence.
 	monitor := health.NewMonitor(collector.DefaultResourceUse())
 	var result sdk.Result
 	var plan stdioPlan
 	var err error
+	mode := modeLocalFlags
+	backendKind := string(collector.BackendLocal)
+	telemetryReq := sdk.Request{
+		ProtocolVersion: sdk.ProtocolVersionV1Alpha1,
+		Claim:           demoClaim(),
+	}
 	if *sdkStdio {
-		plan, err = parseSDKStdioAt(stdin, now().UTC())
+		plan, err = parseSDKStdioAt(stdin, opts.now().UTC())
 		if err == nil {
 			plan.cursor.logStart(stderr)
 			limits = plan.limits
-			result, err = runWithTimeout(func() (sdk.Result, error) {
-				return collectStdioPlan(plan)
+			telemetryReq = sdk.Request{
+				ProtocolVersion: plan.protocolVersion,
+				Claim:           plan.claim,
+				Contract:        plan.contract,
+				TraceContext:    plan.traceContext,
+			}
+			if plan.live {
+				mode = modeStdioLive
+				backendKind = liveBackendKind(plan.liveConfig)
+			} else {
+				mode = modeStdioFile
+				backendKind = string(collector.BackendLocal)
+			}
+		}
+	}
+	var telRT *collectorTelemetry
+	var telCtx context.Context
+	if err == nil {
+		telCtx, telRT, err = bootstrapTelemetry(context.Background(), stderr, telemetryReq, opts)
+	}
+	if err == nil {
+		collectCtx, collectSpan := telRT.startCollectSpan(telCtx, mode, backendKind)
+		readCtx, readSpan := telRT.startReadSpan(collectCtx, mode, backendKind)
+		readStart := time.Now()
+		if *sdkStdio {
+			result, err = runWithTimeoutContext(readCtx, func(workCtx context.Context) (sdk.Result, error) {
+				return collectStdioPlanContext(workCtx, plan)
+			}, limits)
+		} else {
+			result, err = runWithTimeoutContext(readCtx, func(context.Context) (sdk.Result, error) {
+				return collectLocalFlags(*inputPath, *sourceURI, *previousDigest, limits)
 			}, limits)
 		}
-	} else {
-		result, err = collectWithTimeout(*inputPath, *sourceURI, *previousDigest, limits)
+		readDuration := time.Since(readStart)
+		telRT.observeRun(collectCtx, collectSpan, readSpan, mode, backendKind, readDuration, result, err)
+		if err == nil {
+			telRT.finalize(telCtx, &result)
+		} else {
+			telRT.finalize(telCtx, nil)
+		}
 	}
 	monitor.SetResource(limits)
 	if err != nil {
@@ -206,58 +250,53 @@ func collectLocalFlags(inputPath, sourceURI, previousDigest string, limits colle
 	return result, err
 }
 
-// collectWithTimeout bounds one local-flags claim's wall time: a
-// collection that outruns ClaimTimeoutSeconds fails the run instead of
-// emitting late evidence. Single-shot mode performs no retries; adopters
-// adding a retry loop bound it with Monitor.ObserveRetryAttempt.
-func collectWithTimeout(inputPath, sourceURI, previousDigest string, limits collector.ResourceUse) (sdk.Result, error) {
-	return runWithTimeout(func() (sdk.Result, error) {
-		return collectLocalFlags(inputPath, sourceURI, previousDigest, limits)
-	}, limits)
-}
-
 // runWithTimeout bounds one claim's wall time whatever the entry mode: a
 // collection that outruns limits.ClaimTimeoutSeconds fails the run instead
 // of emitting late evidence. Limits reaching here always carry a positive
 // timeout (flag parsing and nestedLimits default per field), so the bound
 // is never accidentally zero.
 func runWithTimeout(work func() (sdk.Result, error), limits collector.ResourceUse) (sdk.Result, error) {
+	return runWithTimeoutContext(context.Background(), func(context.Context) (sdk.Result, error) {
+		return work()
+	}, limits)
+}
+
+func runWithTimeoutContext(ctx context.Context, work func(context.Context) (sdk.Result, error), limits collector.ResourceUse) (sdk.Result, error) {
 	type outcome struct {
 		result sdk.Result
 		err    error
 	}
+	timeout := time.Duration(limits.ClaimTimeoutSeconds) * time.Second
+	workCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	done := make(chan outcome, 1)
 	go func() {
-		result, err := work()
+		result, err := work(workCtx)
 		done <- outcome{result: result, err: err}
 	}()
-	timeout := time.Duration(limits.ClaimTimeoutSeconds) * time.Second
 	select {
 	case finished := <-done:
 		return finished.result, finished.err
-	case <-time.After(timeout):
+	case <-workCtx.Done():
 		return sdk.Result{}, fmt.Errorf("claim wall-time bound of %d seconds exceeded", limits.ClaimTimeoutSeconds)
 	}
 }
 
 // stdioPlan is a parsed SDK host request: everything parseSDKStdio learns
 // from stdin before the wall-time bound starts covering the collection.
-// A plan is either file-backed (inputPath names the source document) or
-// live (liveConfig carries discovery plus target scopes for S3 reads);
-// it is never both.
 type stdioPlan struct {
-	inputPath      string
-	live           bool
-	liveConfig     collector.LiveConfig
-	sourceURI      string
-	previousDigest string
-	limits         collector.ResourceUse
-	claim          sdk.Claim
-	// cursor is the per-claim host scope cursor state (extracted from
-	// request.Config before any strict config decoding).
-	cursor cursorClaim
-	// now is the claim clock; the zero value selects time.Now.
-	now time.Time
+	protocolVersion string
+	contract        sdk.Contract
+	traceContext    *sdk.TraceContext
+	inputPath       string
+	live            bool
+	liveConfig      collector.LiveConfig
+	sourceURI       string
+	previousDigest  string
+	limits          collector.ResourceUse
+	claim           sdk.Claim
+	cursor          cursorClaim
+	now             time.Time
 }
 
 // liveReaderFactory builds the S3 reader for live plans. The default
@@ -334,6 +373,9 @@ func parseSDKStdioAt(stdin io.Reader, now time.Time) (stdioPlan, error) {
 	if strings.TrimSpace(claim.GenerationID) == "" {
 		claim.GenerationID = "generation-1"
 	}
+	plan.protocolVersion = request.ProtocolVersion
+	plan.contract = request.Contract
+	plan.traceContext = request.TraceContext
 	plan.sourceURI = sourceURI
 	plan.previousDigest = previousDigest
 	plan.limits = limits
@@ -349,10 +391,9 @@ func parseSDKStdioAt(stdin io.Reader, now time.Time) (stdioPlan, error) {
 	return plan, nil
 }
 
-// collectStdioPlan runs one parsed request under the caller's wall-time
-// bound: the file read and Collect for file plans, discovery plus S3
-// reads and Collect for live plans.
-func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
+// collectStdioPlanContext runs one parsed request under the caller's context
+// and wall-time bound.
+func collectStdioPlanContext(ctx context.Context, plan stdioPlan) (sdk.Result, error) {
 	observedAt := plan.now
 	if observedAt.IsZero() {
 		observedAt = time.Now()
@@ -364,7 +405,7 @@ func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
 			return sdk.Result{}, err
 		}
 		return collector.CollectLive(
-			context.Background(),
+			ctx,
 			plan.claim,
 			plan.liveConfig,
 			reader,
@@ -398,99 +439,4 @@ func collectStdioPlan(plan stdioPlan) (sdk.Result, error) {
 		return collector.MissingIdentityPartialResult(plan.claim, opts)
 	}
 	return result, err
-}
-
-func demoClaim() sdk.Claim {
-	now := time.Now().UTC()
-	return sdk.Claim{
-		ComponentID:   collector.ComponentID,
-		InstanceID:    "terraform-state-primary",
-		CollectorKind: collector.CollectorKind,
-		SourceSystem:  collector.SourceSystem,
-		Scope:         sdk.Scope{ID: "component:terraform-state-primary", Kind: "component"},
-		SourceRunID:   "run-1",
-		GenerationID:  "generation-1",
-		WorkItemID:    "work-1",
-		FencingToken:  "fence-1",
-		Attempt:       1,
-		Deadline:      now.Add(time.Hour),
-		ConfigHandle:  "component-config:terraform-state",
-	}
-}
-
-// nestedOptionalString separates "missing" (present=false, err=nil, caller
-// may default) from "malformed" (err non-nil, caller must fail closed).
-func nestedOptionalString(config map[string]any, keys ...string) (string, bool, error) {
-	var current any = config
-	for _, key := range keys {
-		m, ok := current.(map[string]any)
-		if !ok {
-			// A present-but-wrong-typed intermediate node fails closed;
-			// only a genuinely absent (nil) node selects the default.
-			if current != nil {
-				return "", true, fmt.Errorf("config %q must be an object", strings.Join(keys, "."))
-			}
-			return "", false, nil
-		}
-		current, ok = m[key]
-		if !ok {
-			return "", false, nil
-		}
-	}
-	s, ok := current.(string)
-	if !ok {
-		return "", true, fmt.Errorf("config %q must be a string", strings.Join(keys, "."))
-	}
-	return s, true, nil
-}
-
-// nestedLimits reads the optional limits block from config.example.yaml's
-// shape (limits.maxRecordsPerClaim, limits.maxPayloadBytes,
-// limits.claimTimeoutSeconds). Absent or partial blocks select
-// DefaultResourceUse for the missing fields; malformed values fail closed.
-func nestedLimits(config map[string]any) (collector.ResourceUse, error) {
-	limits := collector.DefaultResourceUse()
-	for _, field := range []struct {
-		key    string
-		target *int
-	}{
-		{"maxRecordsPerClaim", &limits.MaxRecordsPerClaim},
-		{"maxPayloadBytes", &limits.MaxPayloadBytes},
-		{"claimTimeoutSeconds", &limits.ClaimTimeoutSeconds},
-	} {
-		raw, present, err := nestedOptionalNumber(config, "limits", field.key)
-		if err != nil {
-			return collector.ResourceUse{}, err
-		}
-		if present {
-			*field.target = raw
-		}
-	}
-	return limits, nil
-}
-
-func nestedOptionalNumber(config map[string]any, keys ...string) (int, bool, error) {
-	var current any = config
-	for _, key := range keys {
-		m, ok := current.(map[string]any)
-		if !ok {
-			if current != nil {
-				return 0, true, fmt.Errorf("config %q must be an object", strings.Join(keys, "."))
-			}
-			return 0, false, nil
-		}
-		current, ok = m[key]
-		if !ok {
-			return 0, false, nil
-		}
-	}
-	switch number := current.(type) {
-	case float64:
-		if number != float64(int(number)) || number <= 0 {
-			return 0, true, fmt.Errorf("config %q must be a positive integer", strings.Join(keys, "."))
-		}
-		return int(number), true, nil
-	default:
-		return 0, true, fmt.Errorf("config %q must be a number", strings.Join(keys, "."))
-	}
 }
