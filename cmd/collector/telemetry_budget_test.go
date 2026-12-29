@@ -127,9 +127,10 @@ func TestStdoutBudgetDropsTelemetryPreservingFacts(t *testing.T) {
 	}
 
 	// First run with default budget to measure sizes with and without telemetry.
+	fixedNow := func() time.Time { return time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC) }
 	var baseOut, baseErr bytes.Buffer
 	if err := runWithOptions([]string{"--sdk-stdio"}, newStdioInput(t), &baseOut, &baseErr, runOptions{
-		now:                    time.Now,
+		now:                    fixedNow,
 		disableGlobalProviders: true,
 	}); err != nil {
 		t.Fatalf("baseline run error = %v", err)
@@ -152,11 +153,15 @@ func TestStdoutBudgetDropsTelemetryPreservingFacts(t *testing.T) {
 		t.Fatalf("expected telemetry to add bytes: without=%d with=%d", len(noTelBytes), withTelLen)
 	}
 
-	// Cap sits below with-telemetry length and above facts-only length.
-	capBytes := withTelLen - 1
+	// Cap sits at the midpoint between facts-only length and with-telemetry length
+	// so minor float-formatting variance in duration_seconds never flakes the drop.
+	capBytes := len(noTelBytes) + (withTelLen-len(noTelBytes))/2
+	if capBytes >= withTelLen {
+		capBytes = withTelLen - 1
+	}
 	var trimmedOut, trimmedErr bytes.Buffer
 	if err := runWithOptions([]string{"--sdk-stdio"}, newStdioInput(t), &trimmedOut, &trimmedErr, runOptions{
-		now:                    time.Now,
+		now:                    fixedNow,
 		disableGlobalProviders: true,
 		maxResultBytes:         capBytes,
 	}); err != nil {
