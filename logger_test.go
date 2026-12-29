@@ -32,8 +32,7 @@ func TestLoggerFromContextUsesInjectedCanonicalLoggerAndNeverSlogDefault(t *test
 	}
 
 	// nil context and nil logger behave safely.
-	//nolint:staticcheck // intentionally exercising nil context handling
-	var nilCtx context.Context
+	nilCtx := nilContext()
 	if got := WithLogger(nilCtx, nil); got == nil {
 		t.Fatal("WithLogger(nil, nil) returned nil context")
 	}
@@ -64,4 +63,8 @@ func TestLoggerFromContextUsesInjectedCanonicalLoggerAndNeverSlogDefault(t *test
 	if record["backend_kind"] != "s3" || strings.TrimSpace(record["timestamp"].(string)) == "" {
 		t.Fatalf("canonical log missing expected fields: %#v", record)
 	}
+}
+
+func nilContext() context.Context {
+	return nil
 }
