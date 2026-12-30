@@ -28,8 +28,13 @@ for lanes its paths can affect: Go sources run `lint`, `test`, `race`, `image` (
 fixtures and embedded config run `test`; shell scripts run `shell`;
 `Dockerfile` and manifest changes run `image`; dependency changes run
 `govulncheck`; workflow changes run `actionlint` plus the Go lanes.
-`ci-complete` is the only required check: it fails when a needed lane
-fails and passes when lanes were legitimately skipped (docs-only PRs).
+`docs-check` runs unconditionally on every event via the pinned
+`eshu-hq/.github/.github/workflows/docs-check.yml` reusable workflow
+(enforcing `README.md`, `AGENTS.md`, `docs/reference/telemetry.md`,
+`doc.go`, and markdown links). `ci-complete` is the only required check: it
+fails when a needed lane fails and passes when path-gated lanes were
+legitimately skipped (for example, docs-only PRs run `docs-check` while
+skipping Go/image/shell lanes).
 
 Weekly, `govulncheck` and `gosec` (SARIF to the Security tab, advisory
 until its false-positive rate is measured) run on a schedule and file an
