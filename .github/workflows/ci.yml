@@ -2,7 +2,7 @@
 #
 # Stable job names (org contract; only ci-complete is ever required in a
 # ruleset): changes, lint, test, race, shell, image, govulncheck, gosec,
-# actionlint, ci-complete.
+# actionlint, docs-check, ci-complete.
 #
 # Lane bodies are inline in this file rather than calling
 # eshu-hq/.github/.github/workflows/go-collector-ci.yml@v1. That reusable
