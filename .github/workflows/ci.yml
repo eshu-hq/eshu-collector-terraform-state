@@ -346,7 +346,7 @@ jobs:
     name: docs-check
     permissions:
       contents: read
-    uses: eshu-hq/.github/.github/workflows/docs-check.yml@84ec542767d3c917279e78f09f7a8b15092ce055
+    uses: eshu-hq/.github/.github/workflows/docs-check.yml@82d8d31c7601abbacea50d936d2dd2c2a73f6279
     with:
       require-readme: true
       require-agents-md: true
