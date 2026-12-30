@@ -462,3 +462,33 @@ func TestTerminalResultEmitsNoCursor(t *testing.T) {
 		t.Fatalf("cursor = %+v, want no cursor object on a terminal result", out.Cursor)
 	}
 }
+
+func TestNewCursorClaimForcedReasons(t *testing.T) {
+	t.Parallel()
+
+	cfg := fileConfig("/tmp/state.tfstate")
+	fp := configFingerprint(cfg, "scope-1")
+	validMeta := func(extra map[string]string) map[string]string {
+		return scopecursor.NewMetadata(fp, collector.CursorDigestVersion, cursorT0, extra)
+	}
+	cases := []struct {
+		name  string
+		state scopecursor.State
+		now   time.Time
+		want  string
+	}{
+		{"cursor_unconfirmed", scopecursor.State{CursorValue: collector.CursorUnconfirmedValue}, cursorT0.Add(time.Hour), reasonCursorUnconfirmed},
+		{"guard_mismatch", scopecursor.State{CursorValue: "v", Serial: "7", Metadata: scopecursor.NewMetadata("wrong-fp", collector.CursorDigestVersion, cursorT0, nil)}, cursorT0.Add(time.Hour), reasonGuardMismatch},
+		{"backstop_age", scopecursor.State{CursorValue: "v", Serial: "7", Metadata: validMeta(map[string]string{collector.CursorMetaLineage: "lin-a"})}, cursorT0.Add(24 * time.Hour), reasonBackstopAge},
+		{"cursor_incomplete", scopecursor.State{CursorValue: "v", Serial: "7", Metadata: validMeta(nil)}, cursorT0.Add(time.Hour), reasonCursorIncomplete},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			claim := newCursorClaim(tc.state, true, "", cfg, "scope-1", tc.now)
+			if claim.forcedReason != tc.want || claim.prior != nil {
+				t.Fatalf("forcedReason=%q prior=%+v, want %q and nil prior", claim.forcedReason, claim.prior, tc.want)
+			}
+		})
+	}
+}

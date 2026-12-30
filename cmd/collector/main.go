@@ -119,6 +119,7 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 	}
 	var telRT *collectorTelemetry
 	var telCtx, collectCtx context.Context
+	var cursorUpdate *scopecursor.Update
 	if err == nil {
 		telCtx, telRT = bootstrapTelemetry(context.Background(), stderr, telemetryReq, opts)
 		spanCtx, collectSpan := telRT.startCollectSpan(telCtx, mode, backendKind)
@@ -138,6 +139,9 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 			}, limits)
 		}
 		readDuration := time.Since(readStart)
+		if err == nil && *sdkStdio {
+			cursorUpdate = plan.cursor.finish(collectCtx, telRT.logger, result)
+		}
 		telRT.observeRun(collectCtx, collectSpan, readSpan, mode, backendKind, readDuration, result, err)
 		if err == nil {
 			telRT.finalize(telCtx, &result)
@@ -173,12 +177,8 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 		monitor.ObserveSuccess(digest, time.Now().UTC())
 	}
 	logBlockingWarnings(stderr, result)
-	// The cursor decision line and any telemetry-budget warning precede the
-	// health snapshot so the health line stays the last stderr line.
-	var cursorUpdate *scopecursor.Update
-	if *sdkStdio {
-		cursorUpdate = plan.cursor.finish(collectCtx, telRT.logger, result)
-	}
+	// Any telemetry-budget warning precedes the health snapshot so the health
+	// line stays the last stderr line.
 	payload, encodeErr := telRT.marshalResultWithBudget(
 		telCtx,
 		*sdkStdio,

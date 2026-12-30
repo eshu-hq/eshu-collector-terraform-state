@@ -247,17 +247,13 @@ func TestLiveStdioTelemetryTraceContextLogsAndRedaction(t *testing.T) {
 		t.Fatalf("read span parent = %s, want collect span %s", readSpan.Parent().SpanID(), collectSpan.SpanContext().SpanID())
 	}
 
-	// Verify canonical JSON log on stderr with trace correlation and health line last.
+	// Verify canonical JSON logs on stderr (including both start and finish
+	// scope_cursor records while collectSpan is active) and health line last.
 	logs := canonicalLogRecords(stderr.String())
 	if len(logs) == 0 {
 		t.Fatalf("stderr missing canonical JSON log lines: %q", stderr.String())
 	}
-	if logs[0]["trace_id"] != wantTraceID {
-		t.Fatalf("log trace_id = %v, want %s", logs[0]["trace_id"], wantTraceID)
-	}
-	if logs[0]["span_id"] != collectSpan.SpanContext().SpanID().String() {
-		t.Fatalf("log span_id = %v, want %s", logs[0]["span_id"], collectSpan.SpanContext().SpanID().String())
-	}
+	assertScopeCursorTraceLogs(t, logs, wantTraceID, collectSpan.SpanContext().SpanID().String(), "miss", "advanced")
 	_ = stderrHealth(t, stderr.String())
 
 	// Redaction check: neither stdout, stderr, nor spans may leak secrets or bucket/key names.
