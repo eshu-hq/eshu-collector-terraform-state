@@ -15,9 +15,9 @@ import (
 	"time"
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/health"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 	"github.com/eshu-hq/eshu-sdk/collector/stdio"
 )
 
@@ -101,7 +101,6 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 		if err != nil {
 			err = &classifiedError{kind: errorKindInvalidRequest, cause: err}
 		} else {
-			plan.cursor.logStart(stderr)
 			limits = plan.limits
 			telemetryReq = sdk.Request{
 				ProtocolVersion: plan.protocolVersion,
@@ -119,10 +118,14 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 		}
 	}
 	var telRT *collectorTelemetry
-	var telCtx context.Context
+	var telCtx, collectCtx context.Context
 	if err == nil {
 		telCtx, telRT = bootstrapTelemetry(context.Background(), stderr, telemetryReq, opts)
-		collectCtx, collectSpan := telRT.startCollectSpan(telCtx, mode, backendKind)
+		spanCtx, collectSpan := telRT.startCollectSpan(telCtx, mode, backendKind)
+		collectCtx = spanCtx
+		if *sdkStdio {
+			plan.cursor.logStart(collectCtx, telRT.logger)
+		}
 		readCtx, readSpan := telRT.startReadSpan(collectCtx, mode, backendKind)
 		readStart := time.Now()
 		if *sdkStdio {
@@ -174,7 +177,7 @@ func runWithOptions(args []string, stdin io.Reader, stdout io.Writer, stderr io.
 	// health snapshot so the health line stays the last stderr line.
 	var cursorUpdate *scopecursor.Update
 	if *sdkStdio {
-		cursorUpdate = plan.cursor.finish(stderr, result)
+		cursorUpdate = plan.cursor.finish(collectCtx, telRT.logger, result)
 	}
 	payload, encodeErr := telRT.marshalResultWithBudget(
 		telCtx,

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 // conditionalStubReader is a live SourceReader that honors If-None-Match the
@@ -230,7 +230,7 @@ func TestLiveCleanPartialCleanDoesNotStrandOnStaleCursor(t *testing.T) {
 				t.Fatalf("claim 2 = %s, want partial", second.Result.State)
 			}
 			assertUnconfirmedSentinel(t, second.Cursor)
-			assertDecisions(t, second.Stderr, "held:partial")
+			assertDecisions(t, second.Stderr, "held:other")
 			hostCursor = applyHostCursorUpdate(hostCursor, second.Cursor)
 
 			// Claim 3: clean A returns. Even with a matching static previousDigest,
@@ -253,7 +253,7 @@ func TestLiveCleanPartialCleanDoesNotStrandOnStaleCursor(t *testing.T) {
 			if third.Cursor.Metadata[scopecursor.MetaFullAt] != t2.Format(time.RFC3339) {
 				t.Fatalf("claim 3 full_at = %q, want %q", third.Cursor.Metadata[scopecursor.MetaFullAt], t2.Format(time.RFC3339))
 			}
-			assertDecisions(t, third.Stderr, "backstop_forced:cursor_unconfirmed", "advanced")
+			assertDecisions(t, third.Stderr, "backstop_forced:other", "advanced")
 		})
 	}
 }
@@ -287,7 +287,7 @@ func TestLiveStoredSentinelNeverShortcutsWhenClaim3AlsoDegraded(t *testing.T) {
 		t.Fatalf("claim 3 = %s, want partial (never unchanged)", third.Result.State)
 	}
 	assertUnconfirmedSentinel(t, third.Cursor)
-	assertDecisions(t, third.Stderr, "backstop_forced:cursor_unconfirmed", "held:partial")
+	assertDecisions(t, third.Stderr, "backstop_forced:other", "held:other")
 	hostCursor = applyHostCursorUpdate(hostCursor, third.Cursor)
 
 	// Claim 4: clean A returns after consecutive partials -> unconditional read and clean advance.
@@ -303,7 +303,7 @@ func TestLiveStoredSentinelNeverShortcutsWhenClaim3AlsoDegraded(t *testing.T) {
 	if fourth.Cursor == nil || fourth.Cursor.Hold || fourth.Cursor.ETag != "etag-live-4" || fourth.Cursor.Serial != "4" {
 		t.Fatalf("claim 4 cursor = %+v, want clean advance to etag-live-4/serial 4", fourth.Cursor)
 	}
-	assertDecisions(t, fourth.Stderr, "backstop_forced:cursor_unconfirmed", "advanced")
+	assertDecisions(t, fourth.Stderr, "backstop_forced:other", "advanced")
 
 	// Defense-in-depth: even if a stored sentinel somehow still carried etag/serial/metadata,
 	// it must still never trigger a conditional GET or ResultUnchanged.
@@ -321,5 +321,5 @@ func TestLiveStoredSentinelNeverShortcutsWhenClaim3AlsoDegraded(t *testing.T) {
 	if fifth.Result.State != sdk.ResultComplete || len(fifth.Result.Facts) == 0 {
 		t.Fatalf("claim 5 = %s facts = %d, want full complete emit", fifth.Result.State, len(fifth.Result.Facts))
 	}
-	assertDecisions(t, fifth.Stderr, "backstop_forced:cursor_unconfirmed", "advanced")
+	assertDecisions(t, fifth.Stderr, "backstop_forced:other", "advanced")
 }

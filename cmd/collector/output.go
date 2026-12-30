@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"log/slog"
 
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
 	"github.com/eshu-hq/eshu-sdk/collector/paging"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 func effectiveMaxResultBytes(opts runOptions) int {
