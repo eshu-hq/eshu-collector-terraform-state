@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 func assertUnconfirmedSentinel(t *testing.T, update *scopecursor.Update) {
@@ -42,19 +42,22 @@ func TestResolveCursorUpdateEmitsUnconfirmedSentinelOnDegradedOrPartial(t *testi
 
 	obs := &CursorObservation{Observed: true, Lineage: "l", Serial: "1", StateRef: "r"}
 	warning := sdk.Fact{Kind: FactKindStateWarning}
-	cases := map[string]sdk.Result{
-		"partial":               {State: sdk.ResultPartial, Statuses: []sdk.Status{{Class: sdk.StatusWarning, Partial: true}}},
-		"complete with warning": completeResult(warning),
-		"warning count status":  {State: sdk.ResultComplete, Statuses: []sdk.Status{{Class: sdk.StatusComplete, WarningCount: 1}}},
-		"warning class status":  {State: sdk.ResultComplete, Statuses: []sdk.Status{{Class: sdk.StatusWarning}}},
+	cases := map[string]struct {
+		result     sdk.Result
+		wantReason string
+	}{
+		"partial":               {result: sdk.Result{State: sdk.ResultPartial, Statuses: []sdk.Status{{Class: sdk.StatusWarning, Partial: true}}}, wantReason: "partial"},
+		"complete with warning": {result: completeResult(warning), wantReason: "degraded"},
+		"warning count status":  {result: sdk.Result{State: sdk.ResultComplete, Statuses: []sdk.Status{{Class: sdk.StatusComplete, WarningCount: 1}}}, wantReason: "degraded"},
+		"warning class status":  {result: sdk.Result{State: sdk.ResultComplete, Statuses: []sdk.Status{{Class: sdk.StatusWarning}}}, wantReason: "degraded"},
 	}
-	for name, result := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			update, decision, _ := ResolveCursorUpdate(result, obs, cursorGuardForTest())
+			update, decision, reason := ResolveCursorUpdate(tc.result, obs, cursorGuardForTest())
 			assertUnconfirmedSentinel(t, update)
-			if decision != scopecursor.DecisionHeld {
-				t.Fatalf("decision = %q, want %q", decision, scopecursor.DecisionHeld)
+			if decision != scopecursor.DecisionHeld || reason != tc.wantReason {
+				t.Fatalf("decision = %q reason = %q, want %q/%q", decision, reason, scopecursor.DecisionHeld, tc.wantReason)
 			}
 		})
 	}

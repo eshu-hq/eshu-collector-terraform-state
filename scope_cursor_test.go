@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 const cursorStateDoc = `{"version":4,"serial":%SERIAL%,"lineage":"%LINEAGE%","resources":[{"mode":"managed","type":"aws_s3_bucket","name":"one","instances":[{}]}]}`

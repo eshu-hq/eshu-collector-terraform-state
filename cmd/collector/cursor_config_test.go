@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
@@ -67,5 +68,38 @@ func TestConfigFingerprintStableAndSensitive(t *testing.T) {
 	changed := map[string]any{"source": map[string]any{"input": "/y.tfstate"}, "limits": base["limits"], "target_scopes": base["target_scopes"]}
 	if configFingerprint(changed, "scope-1") == want {
 		t.Fatal("fingerprint must cover the source")
+	}
+}
+
+func assertScopeCursorTraceLogs(t *testing.T, logs []map[string]any, wantTraceID, wantSpanID string, wantDecisions ...string) {
+	t.Helper()
+	var got []string
+	completionIdx := -1
+	lastCursorIdx := -1
+	for i, rec := range logs {
+		if rec["message"] == "terraform state claim completed" {
+			completionIdx = i
+		}
+		if rec["event"] != "scope_cursor" {
+			continue
+		}
+		lastCursorIdx = i
+		if rec["trace_id"] != wantTraceID {
+			t.Fatalf("scope_cursor log trace_id = %v, want %s (%v)", rec["trace_id"], wantTraceID, rec)
+		}
+		if rec["span_id"] != wantSpanID {
+			t.Fatalf("scope_cursor log span_id = %v, want %s (%v)", rec["span_id"], wantSpanID, rec)
+		}
+		if rec["severity_text"] != "INFO" {
+			t.Fatalf("scope_cursor log severity_text = %v, want INFO (%v)", rec["severity_text"], rec)
+		}
+		d, _ := rec["cursor_decision"].(string)
+		got = append(got, d)
+	}
+	if strings.Join(got, ",") != strings.Join(wantDecisions, ",") {
+		t.Fatalf("scope_cursor decisions = %q, want %q (logs=%v)", strings.Join(got, ","), strings.Join(wantDecisions, ","), logs)
+	}
+	if completionIdx >= 0 && lastCursorIdx >= completionIdx {
+		t.Fatalf("scope_cursor finish log (idx %d) ran after observeRun completion log (idx %d); want finish while collectSpan is active", lastCursorIdx, completionIdx)
 	}
 }

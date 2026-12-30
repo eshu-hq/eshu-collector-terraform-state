@@ -4,15 +4,16 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"io"
+	"log/slog"
 	"time"
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 // Closed reason tokens for backstop_forced diagnostics.
@@ -75,21 +76,21 @@ func newCursorClaim(state scopecursor.State, found bool, invalidReason string, c
 	return claim
 }
 
-// logStart emits the pre-collection cursor decision on stderr.
-func (c cursorClaim) logStart(stderr io.Writer) {
+// logStart emits the pre-collection cursor decision through logger.
+func (c cursorClaim) logStart(ctx context.Context, logger *slog.Logger) {
 	switch {
 	case c.invalidReason != "":
-		scopecursor.LogDecision(stderr, scopecursor.DecisionIgnoredInvalid, c.invalidReason)
+		scopecursor.LogDecisionContext(ctx, logger, scopecursor.DecisionIgnoredInvalid, c.invalidReason)
 	case c.stored == nil:
-		scopecursor.LogDecision(stderr, scopecursor.DecisionMiss, "")
+		scopecursor.LogDecisionContext(ctx, logger, scopecursor.DecisionMiss, "")
 	case c.forcedReason != "":
-		scopecursor.LogDecision(stderr, scopecursor.DecisionBackstopForced, c.forcedReason)
+		scopecursor.LogDecisionContext(ctx, logger, scopecursor.DecisionBackstopForced, c.forcedReason)
 	}
 }
 
 // finish resolves the cursor update for the claim result and logs the
 // outcome decision. A nil update means the result carries no cursor object.
-func (c cursorClaim) finish(stderr io.Writer, result sdk.Result) *scopecursor.Update {
+func (c cursorClaim) finish(ctx context.Context, logger *slog.Logger, result sdk.Result) *scopecursor.Update {
 	update, decision, reason := collector.ResolveCursorUpdate(result, c.obs, collector.CursorGuard{
 		ConfigFingerprint: c.configFP,
 		DigestVersion:     collector.CursorDigestVersion,
@@ -97,7 +98,7 @@ func (c cursorClaim) finish(stderr io.Writer, result sdk.Result) *scopecursor.Up
 		Stored:            c.stored,
 	})
 	if decision != "" {
-		scopecursor.LogDecision(stderr, decision, reason)
+		scopecursor.LogDecisionContext(ctx, logger, decision, reason)
 	}
 	return update
 }

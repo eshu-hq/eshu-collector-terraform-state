@@ -5,8 +5,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +16,8 @@ import (
 	"time"
 
 	collector "github.com/eshu-hq/eshu-collector-terraform-state"
-	"github.com/eshu-hq/eshu-collector-terraform-state/internal/scopecursor"
 	sdk "github.com/eshu-hq/eshu-sdk/collector"
+	"github.com/eshu-hq/eshu-sdk/collector/scopecursor"
 )
 
 var cursorT0 = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
@@ -233,7 +235,7 @@ func TestCursorChangesForceFullEmit(t *testing.T) {
 				return map[string]any{"source": map[string]any{"input": path, "sourceURI": "https://example.invalid/other"}}
 			},
 			now:        cursorT0.Add(time.Hour),
-			wantReason: "guard_mismatch",
+			wantReason: "other",
 		},
 		{
 			name: "digest version changed",
@@ -243,7 +245,7 @@ func TestCursorChangesForceFullEmit(t *testing.T) {
 			},
 			mutate:     func(u *scopecursor.Update) { u.Metadata[scopecursor.MetaDigestVersion] = "tfstate-cursor-v0" },
 			now:        cursorT0.Add(time.Hour),
-			wantReason: "guard_mismatch",
+			wantReason: "other",
 		},
 		{
 			name: "state ref changed",
@@ -261,7 +263,7 @@ func TestCursorChangesForceFullEmit(t *testing.T) {
 				return config
 			},
 			now:        cursorT0.Add(24 * time.Hour),
-			wantReason: "backstop_age",
+			wantReason: "other",
 		},
 		{
 			name: "full_at missing",
@@ -271,7 +273,7 @@ func TestCursorChangesForceFullEmit(t *testing.T) {
 			},
 			mutate:     func(u *scopecursor.Update) { delete(u.Metadata, scopecursor.MetaFullAt) },
 			now:        cursorT0.Add(time.Hour),
-			wantReason: "backstop_age",
+			wantReason: "other",
 		},
 		{
 			name: "cursor lacks lineage",
@@ -281,7 +283,7 @@ func TestCursorChangesForceFullEmit(t *testing.T) {
 			},
 			mutate:     func(u *scopecursor.Update) { delete(u.Metadata, collector.CursorMetaLineage) },
 			now:        cursorT0.Add(time.Hour),
-			wantReason: "cursor_incomplete",
+			wantReason: "other",
 		},
 	}
 	for _, tc := range cases {
@@ -419,7 +421,7 @@ func TestPartialResultEmitsUnconfirmedSentinel(t *testing.T) {
 		t.Fatalf("result = %s, want partial", out.Result.State)
 	}
 	assertUnconfirmedSentinel(t, out.Cursor)
-	assertDecisions(t, out.Stderr, "miss", "held:partial")
+	assertDecisions(t, out.Stderr, "miss", "held:other")
 }
 
 // TestDegradedCompleteEmitsUnconfirmedSentinel proves a complete result
@@ -435,9 +437,10 @@ func TestDegradedCompleteEmitsUnconfirmedSentinel(t *testing.T) {
 		Statuses: []sdk.Status{{Class: sdk.StatusComplete, FactCount: 1}},
 	}
 	var stderr bytes.Buffer
-	update := claim.finish(&stderr, result)
+	logger := slog.New(slog.NewJSONHandler(&stderr, nil))
+	update := claim.finish(context.Background(), logger, result)
 	assertUnconfirmedSentinel(t, update)
-	assertDecisions(t, stderr.String(), "held:degraded")
+	assertDecisions(t, stderr.String(), "held:other")
 }
 
 // TestTerminalResultEmitsNoCursor proves a terminal claim carries no cursor
@@ -457,5 +460,35 @@ func TestTerminalResultEmitsNoCursor(t *testing.T) {
 	}
 	if out.HasCursor {
 		t.Fatalf("cursor = %+v, want no cursor object on a terminal result", out.Cursor)
+	}
+}
+
+func TestNewCursorClaimForcedReasons(t *testing.T) {
+	t.Parallel()
+
+	cfg := fileConfig("/tmp/state.tfstate")
+	fp := configFingerprint(cfg, "scope-1")
+	validMeta := func(extra map[string]string) map[string]string {
+		return scopecursor.NewMetadata(fp, collector.CursorDigestVersion, cursorT0, extra)
+	}
+	cases := []struct {
+		name  string
+		state scopecursor.State
+		now   time.Time
+		want  string
+	}{
+		{"cursor_unconfirmed", scopecursor.State{CursorValue: collector.CursorUnconfirmedValue}, cursorT0.Add(time.Hour), reasonCursorUnconfirmed},
+		{"guard_mismatch", scopecursor.State{CursorValue: "v", Serial: "7", Metadata: scopecursor.NewMetadata("wrong-fp", collector.CursorDigestVersion, cursorT0, nil)}, cursorT0.Add(time.Hour), reasonGuardMismatch},
+		{"backstop_age", scopecursor.State{CursorValue: "v", Serial: "7", Metadata: validMeta(map[string]string{collector.CursorMetaLineage: "lin-a"})}, cursorT0.Add(24 * time.Hour), reasonBackstopAge},
+		{"cursor_incomplete", scopecursor.State{CursorValue: "v", Serial: "7", Metadata: validMeta(nil)}, cursorT0.Add(time.Hour), reasonCursorIncomplete},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			claim := newCursorClaim(tc.state, true, "", cfg, "scope-1", tc.now)
+			if claim.forcedReason != tc.want || claim.prior != nil {
+				t.Fatalf("forcedReason=%q prior=%+v, want %q and nil prior", claim.forcedReason, claim.prior, tc.want)
+			}
+		})
 	}
 }
