@@ -4,6 +4,7 @@
 package collector
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -11,19 +12,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// workflowStep holds the step fields the CI shape tests read. Other tests
-// ignore the rest.
-type workflowStep struct {
-	Name string `yaml:"name"`
-	Uses string `yaml:"uses"`
-	Run  string `yaml:"run"`
-}
-
 // workflowFile holds the workflow fields the CI shape tests read.
 type workflowFile struct {
 	Jobs map[string]struct {
-		If    string         `yaml:"if"`
-		Steps []workflowStep `yaml:"steps"`
+		If   string         `yaml:"if"`
+		Uses string         `yaml:"uses"`
+		With map[string]any `yaml:"with"`
 	} `yaml:"jobs"`
 }
 
@@ -37,18 +31,34 @@ func TestImageLaneRunsOnGoSources(t *testing.T) {
 	t.Parallel()
 
 	workflow := readCIWorkflow(t)
-	job, ok := workflow.Jobs["image"]
+	job, ok := workflow.Jobs["go-ci"]
 	if !ok {
-		t.Fatal("ci.yml has no image job")
+		t.Fatal("ci.yml has no go-ci reusable caller job")
 	}
-	if !strings.Contains(job.If, "needs.changes.outputs.go == 'true'") {
-		t.Errorf("job image if = %q, want the go selecting clause: Go sources ship in the image", job.If)
+	if !strings.Contains(job.Uses, "eshu-hq/.github/.github/workflows/go-collector-ci.yml@") {
+		t.Errorf("job go-ci uses = %q, want org reusable go-collector-ci.yml", job.Uses)
 	}
-	if strings.Contains(job.If, "needs.changes.outputs.go !=") {
-		t.Errorf("job image if = %q, want == 'true', not an inverted comparison", job.If)
+	runImage, hasRunImage := job.With["run-image"]
+	if !hasRunImage {
+		t.Fatal("job go-ci with has no run-image input")
 	}
-	if strings.Contains(job.If, "needs.changes.outputs.go == 'false'") {
-		t.Errorf("job image if = %q, want == 'true', not == 'false'", job.If)
+	switch v := runImage.(type) {
+	case bool:
+		if !v {
+			t.Error("job go-ci with.run-image = false, want true or a go-selecting expression")
+		}
+	case string:
+		if !strings.Contains(v, "needs.changes.outputs.go == 'true'") {
+			t.Errorf("job go-ci with.run-image = %q, want true or the go selecting clause", v)
+		}
+		if strings.Contains(v, "needs.changes.outputs.go !=") || strings.Contains(v, "needs.changes.outputs.go == 'false'") {
+			t.Errorf("job go-ci with.run-image = %q, want == 'true', not an inverted comparison", v)
+		}
+	default:
+		t.Errorf("job go-ci with.run-image = %v (%T), want bool or string", v, v)
+	}
+	if got := fmt.Sprint(job.With["boundary-command"]); !strings.Contains(got, "TestImportBoundary") {
+		t.Errorf("job go-ci with.boundary-command = %q, want TestImportBoundary", got)
 	}
 
 	raw, err := os.ReadFile(".github/workflows/ci.yml")

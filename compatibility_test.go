@@ -12,8 +12,7 @@ import (
 )
 
 // supportedCoreRange is the manifest compatibleCore this collector pins,
-// matching the sdk-compatibility row for the eshu-sdk collector
-// v0.1.0-rc.3 + factschema v0.1.0-rc.5 pair (core #9111 pins).
+// matching the supported core range for additive top-level cursor support.
 const supportedCoreRange = ">=0.1.1 <0.2.0"
 
 // TestCompatibilityMatrixSupportedPair proves the pinned SDK protocol and
@@ -30,7 +29,7 @@ func TestCompatibilityMatrixSupportedPair(t *testing.T) {
 		t.Fatalf("SDKProtocol = %q, want %q", manifest.Spec.Runtime.SDKProtocol, sdk.ProtocolVersionV1Alpha1)
 	}
 	if !hostRejectsCoreRange(manifest.Spec.CompatibleCore, "0.1.0") {
-		t.Fatalf("pinned range %q must reject pre-#13386 core 0.1.0", manifest.Spec.CompatibleCore)
+		t.Fatalf("pinned range %q must reject core 0.1.0", manifest.Spec.CompatibleCore)
 	}
 	if hostRejectsCoreRange(manifest.Spec.CompatibleCore, "0.1.1") {
 		t.Fatalf("pinned range %q must cover supported core 0.1.1", manifest.Spec.CompatibleCore)
@@ -60,15 +59,16 @@ func TestCompatibilityMatrixRejectsUnsupportedVersions(t *testing.T) {
 	complete := mustCollect(t, "complete.json", testClaim(), testObservedAt(), "")
 
 	coreFacts, reserved := coreTestAuthorization(t)
+	schemas := corePayloadSchemas(t)
 	unsupportedProtocol := complete
 	unsupportedProtocol.ProtocolVersion = "collector-sdk/v9alpha9"
-	if report := conformance.Run(conformance.Request{Manifest: manifest, Fixtures: []sdk.Result{unsupportedProtocol}, Mode: conformance.ModeFixture, CoreFacts: coreFacts, ReservedFactKinds: reserved}); report.OK() {
+	if report := conformance.Run(conformance.Request{Manifest: manifest, Fixtures: []sdk.Result{unsupportedProtocol}, Mode: conformance.ModeFixture, PayloadSchemas: schemas, CoreFacts: coreFacts, ReservedFactKinds: reserved}); report.OK() {
 		t.Fatal("unsupported protocol: report OK = true, want failed")
 	}
 
 	unversioned := loadManifestForMatrix(t)
 	unversioned.Spec.EmittedFacts[0].SchemaVersions = nil
-	if report := conformance.Run(conformance.Request{Manifest: unversioned, Fixtures: []sdk.Result{complete}, Mode: conformance.ModeFixture, CoreFacts: coreFacts, ReservedFactKinds: reserved}); report.OK() {
+	if report := conformance.Run(conformance.Request{Manifest: unversioned, Fixtures: []sdk.Result{complete}, Mode: conformance.ModeFixture, PayloadSchemas: schemas, CoreFacts: coreFacts, ReservedFactKinds: reserved}); report.OK() {
 		t.Fatal("unversioned fact kind: report OK = true, want failed")
 	} else if !hasFinding(report, conformance.FindingManifestInvalid) {
 		t.Fatalf("unversioned findings = %#v, want manifest_invalid", report.Findings)

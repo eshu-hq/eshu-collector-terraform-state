@@ -5,10 +5,9 @@ package collector
 
 import "testing"
 
-// Parity with the in-tree terraformstate package: the (0, 0, 0) tuple is the
-// frozen #8329 theory shape (resources:[] with outputs absent parses to zero
-// body facts), and any content-bearing tuple must not count as legitimately
-// empty.
+// Parity with the empty-state contract: the (0, 0, 0) tuple is the frozen
+// empty-body shape (resources:[] with outputs absent parses to zero body
+// facts), and any content-bearing tuple must not count as legitimately empty.
 func TestIsLegitimatelyEmptyBodyAcceptsZeroBodyFacts(t *testing.T) {
 	t.Parallel()
 

@@ -10,14 +10,12 @@ import (
 )
 
 // coreTestAuthorization returns the trusted host-granted authorization
-// snapshot for this collector's ten core-owned kinds, plus the reserved-kind
+// snapshot for this collector's nine core-owned kinds, plus the reserved-kind
 // inventory the tests play host with. The seven bare terraform_state_* kinds
 // carry no dot namespace, so the harness only accepts them with exact
 // CoreFacts coverage for this producer, version, collector kind, and schema
-// (the #8851 host-granted-kind path, now in the relocated SDK): every
-// conformance.Run in this repo must pass both values. PayloadSchemaRef stays
-// empty so no fixture-pack schema coupling is required; the port that emits
-// real payloads declares refs then.
+// (the host-granted-kind path in the SDK): every conformance.Run in this repo
+// must pass both values along with PayloadSchemas matching manifest.yaml.
 func coreTestAuthorization(t *testing.T) (*conformance.CoreFactContext, []string) {
 	t.Helper()
 
@@ -35,7 +33,8 @@ func coreTestAuthorization(t *testing.T) (*conformance.CoreFactContext, []string
 	facts := make([]conformance.CoreFactAuthorization, 0, len(kinds))
 	for _, kind := range kinds {
 		facts = append(facts, conformance.CoreFactAuthorization{
-			Kind: kind,
+			Kind:             kind,
+			PayloadSchemaRef: kind,
 			Emissions: []conformance.CoreFactEmission{
 				{CollectorKind: CollectorKind, SchemaVersions: []string{"1.0.0"}},
 			},
