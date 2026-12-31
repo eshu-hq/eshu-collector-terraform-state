@@ -140,7 +140,13 @@ reference.
 
 ## Development
 
-Run `make ci` to check a change the way CI does.
+Run `make ci` to check a change the way CI does. To verify the committed
+producer contract fixture and digest pin directly against `manifest.yaml` and
+the pinned `factschema/fixturepack` JSON Schemas, run:
+
+```bash
+go test -v -count=1 -run TestProducerFixtureConformance ./...
+```
 
 ## Contributing, security, and license
 
