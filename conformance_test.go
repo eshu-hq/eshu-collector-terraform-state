@@ -84,6 +84,40 @@ func TestConformancePositive(t *testing.T) {
 	}
 }
 
+// TestConformanceLiveHTTP proves real CollectLive over a deterministic local
+// HTTP S3 endpoint satisfies the host validator and conformance.Run(ModeFixture)
+// across every declared fact kind.
+func TestConformanceLiveHTTP(t *testing.T) {
+	t.Parallel()
+
+	manifest := loadManifest(t)
+	result := collectLiveFromHTTPServer(t, "complete.json")
+	if _, err := sdk.NewValidator(Contract()).ValidateResult(result); err != nil {
+		t.Fatalf("sdk.NewValidator().ValidateResult() error = %v", err)
+	}
+	coreFacts, reserved := coreTestAuthorization(t)
+	report := conformance.Run(conformance.Request{
+		Manifest:          manifest,
+		Fixtures:          []sdk.Result{result},
+		Mode:              conformance.ModeFixture,
+		PayloadSchemas:    fixturePackPayloadSchemas(t, manifest),
+		CoreFacts:         coreFacts,
+		ReservedFactKinds: reserved,
+	})
+	if !report.OK() {
+		t.Fatalf("live HTTP conformance findings = %#v, want passed", report.Findings)
+	}
+	seenKinds := map[string]int{}
+	for _, fact := range result.Facts {
+		seenKinds[fact.Kind]++
+	}
+	for _, decl := range Contract().Facts {
+		if seenKinds[decl.Kind] == 0 {
+			t.Fatalf("live HTTP fixture omitted declared fact kind %q (emitted=%v)", decl.Kind, seenKinds)
+		}
+	}
+}
+
 // TestConformanceEmpty proves an empty Terraform state emits an authoritative
 // complete snapshot with zero resources, retiring stale evidence.
 func TestConformanceEmpty(t *testing.T) {

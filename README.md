@@ -43,6 +43,11 @@ It starts `./collector --sdk-stdio`, writes one
 from stdout. The host owns admission and storage; this binary
 never commits facts itself.
 
+To install the binary and embedded manifest into a component
+directory, run `collector seed --dest DIR --image-ref <ref@sha256:...>`,
+which copies the binary and stamps the digest-pinned image
+reference into the seeded `manifest.yaml`.
+
 ## Documentation
 
 | Page | What you'll find there |
@@ -88,11 +93,10 @@ YAML, and CLI commands.
 
 ## Environment variables
 
-Every variable the code reads, verified against `os.Getenv` in the
-source. Request region comes from `discovery.backend_filters[].region`
-/ `discovery.seeds[].region` (validated against
-`target_scopes[].allowed_regions`, with STS falling back to `us-east-1`
-if blank), not the environment.
+Environment variables read by the collector. Request region comes from
+`discovery.backend_filters[].region` / `discovery.seeds[].region`
+(validated against `target_scopes[].allowed_regions`, with STS falling
+back to `us-east-1` if blank), not the environment.
 
 | Variable | Required | Default | What it does |
 |---|---|---|---|
@@ -136,7 +140,13 @@ reference.
 
 ## Development
 
-Run `make ci` to check a change the way CI does.
+Run `make ci` to check a change the way CI does. To verify the committed
+producer contract fixture and digest pin directly against `manifest.yaml` and
+the pinned `factschema/fixturepack` JSON Schemas, run:
+
+```bash
+go test -v -count=1 -run TestProducerFixtureConformance ./...
+```
 
 ## Contributing, security, and license
 

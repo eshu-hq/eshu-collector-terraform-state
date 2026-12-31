@@ -14,7 +14,7 @@ import (
 	"github.com/eshu-hq/eshu-sdk/collector/conformance"
 )
 
-// GrantRequest is the collector-side shape of a #6709 first-party producer
+// GrantRequest is the collector-side shape of a first-party producer
 // grant request. The core issues the signed grant; the collector stores only
 // this metadata and never mints canonical identity itself. Revoked grants
 // never match and a zero expiry is already expired, mirroring the host.
@@ -29,7 +29,7 @@ type GrantRequest struct {
 }
 
 // TestProducerGrantContract proves the collector's grant wiring follows the
-// merged #6709 contract: a core-owned kind needs a live grant naming this
+// producer grant contract: a core-owned kind needs a live grant naming this
 // producer/version/kind/schema with a scope declared in spec.collectorKinds,
 // and anything outside the grant fails closed. Which kinds are core-owned is
 // the host's decision, not the collector's: see uncoveredEmissions.

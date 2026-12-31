@@ -142,8 +142,8 @@ See [Diagrams](diagrams/README.md) for architecture and failure-flow visuals.
 
 | Dependency | Version or contract | Where pinned |
 |---|---|---|
-| `github.com/eshu-hq/eshu-sdk/collector` | `v0.6.0` | [go.mod](../go.mod) |
-| `github.com/eshu-hq/eshu-sdk/factschema` | `v0.2.0` | [go.mod](../go.mod) |
+| `github.com/eshu-hq/eshu-sdk/collector` | `v0.6.1-0.20261231031356-9fb3a9305f32` | [go.mod](../go.mod) |
+| `github.com/eshu-hq/eshu-sdk/factschema` | `v0.4.0` | [go.mod](../go.mod) |
 | `github.com/eshu-hq/eshu-sdk/otel` | `v0.1.0` | [go.mod](../go.mod) |
 | `github.com/eshu-hq/eshu-sdk/runtimecontract` | `v0.5.0` | [go.mod](../go.mod) |
 | `github.com/eshu-hq/eshu-sdk/terraformschema` | `v0.1.0` | [go.mod](../go.mod) |
@@ -153,7 +153,10 @@ See [Diagrams](diagrams/README.md) for architecture and failure-flow visuals.
 
 ## Release
 
-Run `make ci` before tagging (runs `make lint`, `make test`, `make race` with
-`COVERAGE_FLOOR`, plus `scripts/run-conformance.sh`). Tag
-`v<manifest version>` on protected `main` to build, sign, and publish with
-SBOM and provenance attestations; re-pin with `scripts/pin-digest.sh`.
+Run `make ci` before tagging (runs `make lint`, `make test`, and `make race`
+with `COVERAGE_FLOOR`; `scripts/run-conformance.sh` can also be run separately
+as a standalone conformance check). Tag `v<manifest version>` on protected
+`main` to build, sign, and publish with SBOM and provenance attestations.
+Use `scripts/pin-digest.sh` to resolve a pushed image's immutable digest when
+updating the committed `manifest.yaml`; at deployment time, `collector seed
+--image-ref` stamps the deployed copy of `manifest.yaml`.

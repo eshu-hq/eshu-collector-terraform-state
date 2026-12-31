@@ -6,9 +6,9 @@ metadata:
   publisher: eshu-hq
   version: 0.3.0
 spec:
-  # Floor requires Eshu core >=0.1.1 (first tagged core carrying #13386
-  # additive top-level "cursor" decode on PagedRunner; v0.1.0 fails closed
-  # on unknown top-level "cursor").
+  # Floor requires Eshu core >=0.1.1 (first tagged core supporting additive
+  # top-level "cursor" decode on PagedRunner; v0.1.0 fails closed on unknown
+  # top-level "cursor").
   compatibleCore: ">=0.1.1 <0.2.0"
   componentType: collector
   collectorKinds:
@@ -17,61 +17,66 @@ spec:
     sdkProtocol: collector-sdk/v1alpha1
     adapter: process
   artifacts:
-    # Pinned 0.1.0 linux/amd64 image via scripts/pin-digest.sh
-    # (tag 0.1.0-9288-endpoint.2: S3 endpoint override lane with the
-    # single-label in-cluster http amendment).
+    # Pinned 0.1.0 linux/amd64 image via scripts/pin-digest.sh.
     - platform: linux/amd64
       image: ghcr.io/eshu-hq/eshu-collector-terraform-state@sha256:36b51cee5abe3f7734cbcaeb79a005165a3a9694bd3a62a562799668583dd8e9
   emittedFacts:
     - kind: terraform_state_snapshot
+      payloadSchemaRef: terraform_state_snapshot
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: terraform_state_resource
+      payloadSchemaRef: terraform_state_resource
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: terraform_state_output
+      payloadSchemaRef: terraform_state_output
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: terraform_state_module
+      payloadSchemaRef: terraform_state_module
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: terraform_state_provider_binding
+      payloadSchemaRef: terraform_state_provider_binding
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: terraform_state_tag_observation
+      payloadSchemaRef: terraform_state_tag_observation
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: terraform_state_warning
+      payloadSchemaRef: terraform_state_warning
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: incident_routing.applied_pagerduty_resource
+      payloadSchemaRef: incident_routing.applied_pagerduty_resource
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     - kind: incident_routing.applied_alert_route
+      payloadSchemaRef: incident_routing.applied_alert_route
       schemaVersions:
         - 1.0.0
       sourceConfidence:
         - observed
     # No incident_routing.coverage_warning: the shared component registry
-    # enforces one owner per fact kind and dev.eshu.collector.pagerduty owns
-    # it (staging installer conflict, eshu-hq/eshu#8868). Partial reversal of
-    # the #9195 EXTEND per arbiter verdict (coverage_warning only).
+    # enforces one owner per fact kind and dev.eshu.collector.pagerduty owns it.
   consumerContracts:
     reducer:
       phases:

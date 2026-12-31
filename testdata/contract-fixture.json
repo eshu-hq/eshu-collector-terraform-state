@@ -1,0 +1,788 @@
+{
+  "claim": {
+    "attempt": 1,
+    "collector_kind": "terraform_state",
+    "component_id": "dev.eshu.collector.terraform-state",
+    "config_handle": "component-config:terraform-state",
+    "deadline": "2026-09-01T01:00:00Z",
+    "fencing_token": "fence-1",
+    "generation_id": "canonical-generation-778d8277150515fd",
+    "instance_id": "terraform-state-primary",
+    "scope": {
+      "id": "component:terraform-state-primary",
+      "kind": "component"
+    },
+    "source_run_id": "run-1",
+    "source_system": "terraform_state",
+    "work_item_id": "work-1"
+  },
+  "facts": [
+    {
+      "kind": "incident_routing.applied_alert_route",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "aws_arn": "arn:aws:sns:us-east-1:123456789012:pagerduty-alerts",
+        "backend_kind": "s3",
+        "declared_match_state": "not_compared",
+        "locator_hash": "cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398",
+        "module_address": "",
+        "name_fingerprint": "b5d748376a0e2b70",
+        "outcome": "applied",
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "redaction_state": "none",
+        "resource_name": "pagerduty_alerts",
+        "resource_type": "aws_sns_topic",
+        "route_type": "sns_topic",
+        "scope_id": "component:terraform-state-primary",
+        "source_class": "applied",
+        "source_kind": "terraform_state",
+        "state_generation_id": "generation-1",
+        "state_lineage": "lineage-complete-17",
+        "state_serial": 17,
+        "terraform_state_address": "aws_sns_topic.pagerduty_alerts"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "incident_routing.applied_alert_route:applied_alert_route:aws_sns_topic.pagerduty_alerts",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_sns_topic.pagerduty_alerts",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "incident_routing.applied_alert_route:applied_alert_route:aws_sns_topic.pagerduty_alerts"
+    },
+    {
+      "kind": "incident_routing.applied_pagerduty_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "backend_kind": "s3",
+        "declared_match_state": "not_compared",
+        "escalation_policy_reference": "PE123",
+        "locator_hash": "cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398",
+        "module_address": "",
+        "name_fingerprint": "b781a383de4ac433",
+        "outcome": "applied",
+        "provider_address": "provider[\"registry.terraform.io/pagerduty/pagerduty\"]",
+        "provider_object_id": "PSVC123",
+        "redaction_state": "none",
+        "resource_class": "service",
+        "resource_name": "alerts",
+        "resource_type": "pagerduty_service",
+        "scope_id": "component:terraform-state-primary",
+        "source_class": "applied",
+        "source_kind": "terraform_state",
+        "state_generation_id": "generation-1",
+        "state_lineage": "lineage-complete-17",
+        "state_serial": 17,
+        "terraform_state_address": "pagerduty_service.alerts"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "incident_routing.applied_pagerduty_resource:applied_pagerduty_resource:pagerduty_service.alerts",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "pagerduty_service.alerts",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "incident_routing.applied_pagerduty_resource:applied_pagerduty_resource:pagerduty_service.alerts"
+    },
+    {
+      "kind": "terraform_state_module",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "module_address": "module.vpc",
+        "resource_count": 1
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_module:module:module.vpc:resource:module.vpc.aws_subnet.a",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "module.vpc:resource:module.vpc.aws_subnet.a",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_module:module:module.vpc:resource:module.vpc.aws_subnet.a"
+    },
+    {
+      "kind": "terraform_state_output",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "name": "db_password",
+        "sensitive": true,
+        "value": {
+          "marker": "redacted:hmac-sha256:1b6a19372908eeaf5d462210212d590d66b7f90f75f178c8b5ad250ede310d11",
+          "reason": "sensitive_output",
+          "source": "outputs.db_password"
+        }
+      },
+      "redactions": [
+        {
+          "field": "value",
+          "reason": "sensitive_output"
+        }
+      ],
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_output:output:db_password",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "db_password",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_output:output:db_password"
+    },
+    {
+      "kind": "terraform_state_output",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "name": "endpoint",
+        "sensitive": false,
+        "value": "db.example.local"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_output:output:endpoint",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "endpoint",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_output:output:endpoint"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "hashicorp",
+        "provider_source_address": "registry.terraform.io/hashicorp/aws",
+        "provider_type": "aws",
+        "resource_address": "aws_db_instance.main"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:aws_db_instance.main:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_db_instance.main:provider:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:aws_db_instance.main:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "hashicorp",
+        "provider_source_address": "registry.terraform.io/hashicorp/aws",
+        "provider_type": "aws",
+        "resource_address": "aws_ecs_service.api"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:aws_ecs_service.api:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_ecs_service.api:provider:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:aws_ecs_service.api:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "hashicorp",
+        "provider_source_address": "registry.terraform.io/hashicorp/aws",
+        "provider_type": "aws",
+        "resource_address": "aws_iam_policy.readonly"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:aws_iam_policy.readonly:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_iam_policy.readonly:provider:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:aws_iam_policy.readonly:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "hashicorp",
+        "provider_source_address": "registry.terraform.io/hashicorp/aws",
+        "provider_type": "aws",
+        "resource_address": "aws_s3_bucket.logs"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:aws_s3_bucket.logs:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_s3_bucket.logs:provider:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:aws_s3_bucket.logs:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "hashicorp",
+        "provider_source_address": "registry.terraform.io/hashicorp/aws",
+        "provider_type": "aws",
+        "resource_address": "aws_sns_topic.pagerduty_alerts"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:aws_sns_topic.pagerduty_alerts:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_sns_topic.pagerduty_alerts:provider:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:aws_sns_topic.pagerduty_alerts:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "hashicorp",
+        "provider_source_address": "registry.terraform.io/hashicorp/aws",
+        "provider_type": "aws",
+        "resource_address": "module.vpc.aws_subnet.a"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:module.vpc.aws_subnet.a:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "module.vpc.aws_subnet.a:provider:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:module.vpc.aws_subnet.a:1f4f09691e52a9d5da1aa7e0ffb551f3134c5206d50858bfbbaaf04381e0fc06"
+    },
+    {
+      "kind": "terraform_state_provider_binding",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "provider_address": "provider[\"registry.terraform.io/pagerduty/pagerduty\"]",
+        "provider_hostname": "registry.terraform.io",
+        "provider_namespace": "pagerduty",
+        "provider_source_address": "registry.terraform.io/pagerduty/pagerduty",
+        "provider_type": "pagerduty",
+        "resource_address": "pagerduty_service.alerts"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_provider_binding:provider_binding:pagerduty_service.alerts:829c67e8587a25c96b581bfe0e2b3334eb55b729905b8c39eedff6f63e325607",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "pagerduty_service.alerts:provider:829c67e8587a25c96b581bfe0e2b3334eb55b729905b8c39eedff6f63e325607",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_provider_binding:provider_binding:pagerduty_service.alerts:829c67e8587a25c96b581bfe0e2b3334eb55b729905b8c39eedff6f63e325607"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "aws_db_instance.main",
+        "attributes": {
+          "arn": "arn:aws:rds:us-east-1:123456789012:db:main",
+          "engine": "postgres",
+          "id": "main-db"
+        },
+        "correlation_anchors": [
+          {
+            "anchor_kind": "arn",
+            "value_hash": "a48d3da0d231518af429084f2f4ae510bd449df62d4dd9c55f2e52c29b8c8c78"
+          },
+          {
+            "anchor_kind": "id",
+            "value_hash": "90f82f1b558bd69e17866f444917246e288e27e16c4be9c30e5220949f9019d1"
+          }
+        ],
+        "mode": "managed",
+        "module": "",
+        "name": "main",
+        "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "type": "aws_db_instance"
+      },
+      "redactions": [
+        {
+          "field": "attributes.password",
+          "reason": "known_sensitive_key"
+        }
+      ],
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:aws_db_instance.main",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_db_instance.main",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:aws_db_instance.main"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "aws_ecs_service.api",
+        "attributes": {
+          "cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/prod",
+          "id": "ecs-svc-api",
+          "name": "api-svc"
+        },
+        "correlation_anchors": [
+          {
+            "anchor_kind": "id",
+            "value_hash": "22622f56342e1e88ba43324be5d0a78e16ffd6ebd4739a2ccd04f50addff848e"
+          },
+          {
+            "anchor_kind": "name",
+            "value_hash": "aba13f2d32a8931f6d615f5dc08a98f317a722c7ae07168df3041ae241ff3c59"
+          }
+        ],
+        "mode": "managed",
+        "module": "",
+        "name": "api",
+        "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "type": "aws_ecs_service"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:aws_ecs_service.api",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_ecs_service.api",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:aws_ecs_service.api"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "aws_iam_policy.readonly",
+        "attributes": {
+          "arn": "arn:aws:iam::123456789012:policy/readonly"
+        },
+        "correlation_anchors": [
+          {
+            "anchor_kind": "arn",
+            "value_hash": "d42de61a118c3edce903a0919c245320d9bd402b3f6069bad6b211133562e7c1"
+          }
+        ],
+        "mode": "managed",
+        "module": "",
+        "name": "readonly",
+        "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "type": "aws_iam_policy"
+      },
+      "redactions": [
+        {
+          "field": "attributes.policy",
+          "reason": "known_sensitive_key"
+        }
+      ],
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:aws_iam_policy.readonly",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_iam_policy.readonly",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:aws_iam_policy.readonly"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "aws_s3_bucket.logs",
+        "attributes": {
+          "acl": "private",
+          "server_side_encryption_configuration": [
+            {
+              "rule": [
+                {
+                  "apply_server_side_encryption_by_default": [
+                    {
+                      "sse_algorithm": "aws:kms"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "mode": "managed",
+        "module": "",
+        "name": "logs",
+        "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "type": "aws_s3_bucket"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:aws_s3_bucket.logs",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_s3_bucket.logs",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:aws_s3_bucket.logs"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "aws_sns_topic.pagerduty_alerts",
+        "attributes": {
+          "arn": "arn:aws:sns:us-east-1:123456789012:pagerduty-alerts",
+          "name": "pagerduty-alerts"
+        },
+        "correlation_anchors": [
+          {
+            "anchor_kind": "arn",
+            "value_hash": "b8e701c38a1ed206cfc30b317b7ab9bef2d2e45aac973d40e4be56b0401d4e99"
+          },
+          {
+            "anchor_kind": "name",
+            "value_hash": "0afb5cf085b54c85f04e28c3b88eb2a651829bd3d4e6ef67fadf6a57ab24f53c"
+          }
+        ],
+        "mode": "managed",
+        "module": "",
+        "name": "pagerduty_alerts",
+        "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "type": "aws_sns_topic"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:aws_sns_topic.pagerduty_alerts",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "aws_sns_topic.pagerduty_alerts",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:aws_sns_topic.pagerduty_alerts"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "module.vpc.aws_subnet.a",
+        "attributes": {
+          "arn": "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-12345",
+          "id": "subnet-12345"
+        },
+        "correlation_anchors": [
+          {
+            "anchor_kind": "arn",
+            "value_hash": "8a5a704a6184af82672e655377d7d2cb8158699bee984f53af723e546ae49064"
+          },
+          {
+            "anchor_kind": "id",
+            "value_hash": "703bf151c4a779d0f6bfdb97e55b01886efecf815d2e6e8beb9507a819247120"
+          }
+        ],
+        "mode": "managed",
+        "module": "module.vpc",
+        "name": "a",
+        "provider": "provider[\"registry.terraform.io/hashicorp/aws\"]",
+        "type": "aws_subnet"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:module.vpc.aws_subnet.a",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "module.vpc.aws_subnet.a",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:module.vpc.aws_subnet.a"
+    },
+    {
+      "kind": "terraform_state_resource",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "address": "pagerduty_service.alerts",
+        "attributes": {
+          "escalation_policy": {
+            "marker": "redacted:hmac-sha256:8225bed2c7f8021710cc68f1cb006f2d02dda938bd7206db4e593fcfb1ae947c",
+            "reason": "unknown_provider_schema",
+            "source": "resources.pagerduty_service.alerts.attributes.escalation_policy"
+          },
+          "id": "PSVC123",
+          "name": "primary-alerts"
+        },
+        "correlation_anchors": [
+          {
+            "anchor_kind": "id",
+            "value_hash": "8c370fa92da049c52c76cfda307f9a8d62008c8bfb29724187281ff7dad2ef33"
+          },
+          {
+            "anchor_kind": "name",
+            "value_hash": "55acd7ffb1a1dec37de17eadfc1a201efd39d7b805d99e1247f288285035e60d"
+          }
+        ],
+        "mode": "managed",
+        "module": "",
+        "name": "alerts",
+        "provider": "provider[\"registry.terraform.io/pagerduty/pagerduty\"]",
+        "type": "pagerduty_service"
+      },
+      "redactions": [
+        {
+          "field": "attributes.escalation_policy",
+          "reason": "unknown_provider_schema"
+        }
+      ],
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_resource:resource:pagerduty_service.alerts",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "pagerduty_service.alerts",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_resource:resource:pagerduty_service.alerts"
+    },
+    {
+      "kind": "terraform_state_snapshot",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "backend_kind": "s3",
+        "etag": "conformance-etag-1",
+        "format_version": "1.0",
+        "lineage": "lineage-complete-17",
+        "locator_hash": "cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398",
+        "serial": 17,
+        "source_size_bytes": 3383,
+        "terraform_version": "1.9.8"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_snapshot:snapshot",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_snapshot:snapshot"
+    },
+    {
+      "kind": "terraform_state_tag_observation",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "resource_address": "aws_db_instance.main",
+        "tag_key": {
+          "marker": "redacted:hmac-sha256:82e154826cd5e9ce2d1c8d331dab9d1c19ef4f137617bde2df3326f883dd9cc9",
+          "reason": "unknown_provider_schema",
+          "source": "resources.aws_db_instance.main.attributes.tags.key:d507a5993222ebb4770abf17bccd0fb1bf7f7610c6f7bfb5d509d1e27e82a049.key"
+        },
+        "tag_key_hash": "d507a5993222ebb4770abf17bccd0fb1bf7f7610c6f7bfb5d509d1e27e82a049",
+        "tag_source": "tags",
+        "tag_value": {
+          "marker": "redacted:hmac-sha256:4fcfb9261f6c2be7e94c466b9544a97478162381c32c0fc993b9c2d8125dc5ea",
+          "reason": "unknown_provider_schema",
+          "source": "resources.aws_db_instance.main.attributes.tags.key:d507a5993222ebb4770abf17bccd0fb1bf7f7610c6f7bfb5d509d1e27e82a049.value"
+        }
+      },
+      "redactions": [
+        {
+          "field": "tag_key",
+          "reason": "unknown_provider_schema"
+        },
+        {
+          "field": "tag_value",
+          "reason": "unknown_provider_schema"
+        }
+      ],
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_tag_observation:tag_observation:aws_db_instance.main:tags:d507a5993222ebb4770abf17bccd0fb1bf7f7610c6f7bfb5d509d1e27e82a049",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "tag_observation:aws_db_instance.main:tags:d507a5993222ebb4770abf17bccd0fb1bf7f7610c6f7bfb5d509d1e27e82a049",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_tag_observation:tag_observation:aws_db_instance.main:tags:d507a5993222ebb4770abf17bccd0fb1bf7f7610c6f7bfb5d509d1e27e82a049"
+    },
+    {
+      "kind": "terraform_state_tag_observation",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "resource_address": "aws_db_instance.main",
+        "tag_key": {
+          "marker": "redacted:hmac-sha256:5980d9778484bd94cdccf425281af87957efe79baf7618ef1c1223e03e7a30d0",
+          "reason": "unknown_provider_schema",
+          "source": "resources.aws_db_instance.main.attributes.tags.key:fbef392a1f39fb6585b05ce0ffad1721040c6789ae3b385e3d82d263c7f23752.key"
+        },
+        "tag_key_hash": "fbef392a1f39fb6585b05ce0ffad1721040c6789ae3b385e3d82d263c7f23752",
+        "tag_source": "tags",
+        "tag_value": {
+          "marker": "redacted:hmac-sha256:e20ef6713f6c6e488e60611d0524f1d28432baa02658fbc164568044e61932b3",
+          "reason": "unknown_provider_schema",
+          "source": "resources.aws_db_instance.main.attributes.tags.key:fbef392a1f39fb6585b05ce0ffad1721040c6789ae3b385e3d82d263c7f23752.value"
+        }
+      },
+      "redactions": [
+        {
+          "field": "tag_key",
+          "reason": "unknown_provider_schema"
+        },
+        {
+          "field": "tag_value",
+          "reason": "unknown_provider_schema"
+        }
+      ],
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_tag_observation:tag_observation:aws_db_instance.main:tags:fbef392a1f39fb6585b05ce0ffad1721040c6789ae3b385e3d82d263c7f23752",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "tag_observation:aws_db_instance.main:tags:fbef392a1f39fb6585b05ce0ffad1721040c6789ae3b385e3d82d263c7f23752",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_tag_observation:tag_observation:aws_db_instance.main:tags:fbef392a1f39fb6585b05ce0ffad1721040c6789ae3b385e3d82d263c7f23752"
+    },
+    {
+      "kind": "terraform_state_warning",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "reason": "known_sensitive_key",
+        "source": "resources.aws_db_instance.main.attributes.password",
+        "warning_kind": "attribute_dropped"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_warning:warning:attribute_dropped:resources.aws_db_instance.main.attributes.password:known_sensitive_key",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "resources.aws_db_instance.main.attributes.password",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_warning:warning:attribute_dropped:resources.aws_db_instance.main.attributes.password:known_sensitive_key"
+    },
+    {
+      "kind": "terraform_state_warning",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "reason": "known_sensitive_key",
+        "source": "resources.aws_iam_policy.readonly.attributes.policy",
+        "warning_kind": "attribute_dropped"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_warning:warning:attribute_dropped:resources.aws_iam_policy.readonly.attributes.policy:known_sensitive_key",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "resources.aws_iam_policy.readonly.attributes.policy",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_warning:warning:attribute_dropped:resources.aws_iam_policy.readonly.attributes.policy:known_sensitive_key"
+    },
+    {
+      "kind": "terraform_state_warning",
+      "observed_at": "2000-01-01T00:00:00Z",
+      "payload": {
+        "actionability": "provider_schema_support",
+        "occurrence_count": 1,
+        "provider": "aws",
+        "reason": "resource_type_not_in_schema_bundle",
+        "resource_type": "aws_iam_policy",
+        "severity": "warning",
+        "source": "resources.aws_iam_policy",
+        "warning_kind": "provider_schema_not_covered"
+      },
+      "schema_version": "1.0.0",
+      "source_confidence": "observed",
+      "source_ref": {
+        "fact_key": "terraform_state_warning:warning:provider_schema_not_covered:resources.aws_iam_policy:resource_type_not_in_schema_bundle",
+        "generation_id": "canonical-generation-778d8277150515fd",
+        "record_id": "resources.aws_iam_policy",
+        "scope_id": "component:terraform-state-primary",
+        "source_system": "terraform_state",
+        "uri": "terraform-state:s3:cbb53244b760c13541ff7fdd80f39b9a49c3e46221c6bd59cb1fea6a44b93398"
+      },
+      "stable_key": "terraform_state_warning:warning:provider_schema_not_covered:resources.aws_iam_policy:resource_type_not_in_schema_bundle"
+    }
+  ],
+  "generation": {
+    "freshness_hint": "lineage=lineage-complete-17 serial=17",
+    "id": "canonical-generation-778d8277150515fd",
+    "observed_at": "2000-01-01T00:00:00Z"
+  },
+  "protocol_version": "collector-sdk/v1alpha1",
+  "state": "complete",
+  "statuses": [
+    {
+      "class": "complete",
+      "fact_count": 25
+    }
+  ]
+}

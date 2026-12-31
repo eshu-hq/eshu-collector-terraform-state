@@ -173,7 +173,7 @@ func applyHostCursorUpdate(current, emitted *scopecursor.Update) *scopecursor.Up
 }
 
 // TestLiveCleanPartialCleanDoesNotStrandOnStaleCursor is the regression test
-// for the arbiter-eshu stale-cursor sentinel ruling:
+// for the stale-cursor sentinel contract:
 // clean(A) -> partial(B) -> clean(A) must NOT send If-None-Match or emit
 // ResultUnchanged on Claim 3, must commit A in full, and must advance cleanly.
 func TestLiveCleanPartialCleanDoesNotStrandOnStaleCursor(t *testing.T) {
