@@ -4,7 +4,7 @@ metadata:
   id: dev.eshu.collector.terraform-state
   name: Terraform State collector
   publisher: eshu-hq
-  version: 0.3.0
+  version: 0.3.1
 spec:
   # Floor requires Eshu core >=0.1.1 (first tagged core supporting additive
   # top-level "cursor" decode on PagedRunner; v0.1.0 fails closed on unknown
@@ -80,6 +80,7 @@ spec:
   consumerContracts:
     reducer:
       phases:
-        - source_evidence_only:no_graph_truth
+        - config_state_drift
+        - incident_routing_materialization
   telemetry:
     metricsPrefix: eshu_dp_tfstate_

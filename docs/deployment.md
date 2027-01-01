@@ -149,7 +149,7 @@ See [Diagrams](diagrams/README.md) for architecture and failure-flow visuals.
 | `github.com/eshu-hq/eshu-sdk/terraformschema` | `v0.1.0` | [go.mod](../go.mod) |
 | Host protocol | `collector-sdk/v1alpha1`, `process` adapter | [manifest.yaml](../manifest.yaml) |
 | Eshu core compatibility | `>=0.1.1 <0.2.0` | [manifest.yaml](../manifest.yaml) |
-| Producer identity | `dev.eshu.collector.terraform-state`, version `0.3.0` | [manifest.yaml](../manifest.yaml) |
+| Producer identity | `dev.eshu.collector.terraform-state`, version `0.3.1` | [manifest.yaml](../manifest.yaml) |
 
 ## Release
 

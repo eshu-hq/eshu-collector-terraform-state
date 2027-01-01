@@ -32,20 +32,24 @@ func coreTestAuthorization(t *testing.T) (*conformance.CoreFactContext, []string
 	}
 	facts := make([]conformance.CoreFactAuthorization, 0, len(kinds))
 	for _, kind := range kinds {
+		phase := "config_state_drift"
+		if kind == FactKindIncidentAppliedPagerDutyResource || kind == FactKindIncidentAppliedAlertRoute {
+			phase = "incident_routing_materialization"
+		}
 		facts = append(facts, conformance.CoreFactAuthorization{
 			Kind:             kind,
 			PayloadSchemaRef: kind,
 			Emissions: []conformance.CoreFactEmission{
 				{CollectorKind: CollectorKind, SchemaVersions: []string{"1.0.0"}},
 			},
-			ReducerPhases: []string{"source_evidence_only:no_graph_truth"},
+			ReducerPhases: []string{phase},
 		})
 	}
 	reserved := make([]string, len(kinds))
 	copy(reserved, kinds)
 	return &conformance.CoreFactContext{
 		ComponentID:      ComponentID,
-		ComponentVersion: "0.3.0",
+		ComponentVersion: "0.3.1",
 		Facts:            facts,
 	}, reserved
 }
