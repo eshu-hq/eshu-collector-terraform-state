@@ -53,3 +53,32 @@ func coreTestAuthorization(t *testing.T) (*conformance.CoreFactContext, []string
 		Facts:            facts,
 	}, reserved
 }
+
+func TestCoreTestAuthorizationReducerPhases(t *testing.T) {
+	t.Parallel()
+
+	ctx, _ := coreTestAuthorization(t)
+	want := map[string]string{
+		FactKindStateSnapshot:                    "config_state_drift",
+		FactKindStateResource:                    "config_state_drift",
+		FactKindStateOutput:                      "config_state_drift",
+		FactKindStateModule:                      "config_state_drift",
+		FactKindStateProviderBinding:             "config_state_drift",
+		FactKindStateTagObservation:              "config_state_drift",
+		FactKindStateWarning:                     "config_state_drift",
+		FactKindIncidentAppliedPagerDutyResource: "incident_routing_materialization",
+		FactKindIncidentAppliedAlertRoute:        "incident_routing_materialization",
+	}
+	if len(ctx.Facts) != len(want) {
+		t.Fatalf("len(ctx.Facts) = %d, want %d", len(ctx.Facts), len(want))
+	}
+	for _, f := range ctx.Facts {
+		wantPhase, ok := want[f.Kind]
+		if !ok {
+			t.Fatalf("unexpected fact kind %q", f.Kind)
+		}
+		if len(f.ReducerPhases) != 1 || f.ReducerPhases[0] != wantPhase {
+			t.Errorf("kind %q reducer phases = %v, want [%s]", f.Kind, f.ReducerPhases, wantPhase)
+		}
+	}
+}
