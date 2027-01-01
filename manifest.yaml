@@ -17,9 +17,9 @@ spec:
     sdkProtocol: collector-sdk/v1alpha1
     adapter: process
   artifacts:
-    # Pinned 0.1.0 linux/amd64 image via scripts/pin-digest.sh.
+    # Verified v0.3.1 linux/amd64 GHCR digest (Cosign + SLSA + SPDX SBOM).
     - platform: linux/amd64
-      image: ghcr.io/eshu-hq/eshu-collector-terraform-state@sha256:36b51cee5abe3f7734cbcaeb79a005165a3a9694bd3a62a562799668583dd8e9
+      image: ghcr.io/eshu-hq/eshu-collector-terraform-state@sha256:0df5f7064d22d26b4ae98dbd658e044e421b03a75a5b469a18095992fe645fe9
   emittedFacts:
     - kind: terraform_state_snapshot
       payloadSchemaRef: terraform_state_snapshot
